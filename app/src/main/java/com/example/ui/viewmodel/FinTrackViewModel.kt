@@ -1,10 +1,17 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FinTrackRepository
+import com.example.data.PendingSyncCoordinator
+import com.example.data.PendingSyncItem
+import com.example.data.PendingSyncQueue
+import com.example.data.PendingSyncWorker
 import com.example.data.model.AccountType
 import com.example.data.model.AllocationMode
 import com.example.data.model.AppThemePreset
@@ -109,6 +116,15 @@ data class FinTrackUiState(
     val serverNetWorthHistory: List<NetWorthSnapshotPoint>? = null,
     val forecastEstimateIncome: Boolean = true,
     val aiUsage: AiUsageStatus? = null,
+    val payTitle: String? = null,
+    val payIncomeNames: List<String> = emptyList(),
+    val payeeSuggestions: List<String> = emptyList(),
+    val reviewTransactions: List<Transaction> = emptyList(),
+    val reviewCount: Int = 0,
+    val isLoadingReview: Boolean = false,
+    val pendingSyncQueue: List<PendingSyncItem> = emptyList(),
+    val pendingLocalTxIds: Set<String> = emptySet(),
+    val isDrainingQueue: Boolean = false,
     val monthIncome: Double = 0.0,
     val monthExpenses: Double = 0.0,
     val monthNet: Double = 0.0,
@@ -143,11 +159,15 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         onSessionExpired = { handleSessionExpired() }
     )
     private val backend = FinTrackBackendSync(authStore, remoteClient)
+    private val pendingSyncQueue = PendingSyncQueue.getInstance(application.applicationContext)
 
     private val _selectedMonth = MutableStateFlow(FormatUtils.torontoYearMonth())
     private val _dismissedAlertKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _dismissedReminderKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _hasNotificationPermission = MutableStateFlow(notificationHelper.hasNotificationPermission())
+    private val _isDrainingQueue = MutableStateFlow(false)
+    private val _pendingEditSeriesConfirm = MutableStateFlow<PendingEditSeriesConfirm?>(null)
+    val pendingEditSeriesConfirm: StateFlow<PendingEditSeriesConfirm?> = _pendingEditSeriesConfirm.asStateFlow()
     private val _notices = MutableSharedFlow<SnackbarNotice>(extraBufferCapacity = 8)
     val notices: SharedFlow<SnackbarNotice> = _notices.asSharedFlow()
 
@@ -176,6 +196,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     private var syncJob: Job? = null
     private var lastBackgroundedAtMs: Long? = null
+    private var payeesLoadedForSession: Boolean = false
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val _biometricLockState = MutableStateFlow(createInitialBiometricLockState(application.applicationContext))
     val biometricLockState: StateFlow<BiometricLockState> = _biometricLockState.asStateFlow()
@@ -293,6 +316,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 else -> state.copy(availability = freshAvailability)
             }
         }
+        if (isConnected() && pendingSyncQueue.snapshot().isNotEmpty()) {
+            viewModelScope.launch {
+                drainPendingQueueInternal(refreshAfterIfSynced = true)
+            }
+        }
     }
 
     fun lockAppNow() {
@@ -345,12 +373,28 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         notify("Auto-relock set to $label")
     }
 
+    private data class LocalUiFlags(
+        val dismissedAlerts: Set<String>,
+        val dismissedReminders: Set<String>,
+        val hasNotificationPermission: Boolean,
+        val pendingQueue: List<PendingSyncItem>,
+        val isDrainingQueue: Boolean
+    )
+
     private val localUiFlagsFlow = combine(
         _dismissedAlertKeys,
         _dismissedReminderKeys,
-        _hasNotificationPermission
-    ) { dismissedAlerts, dismissedReminders, hasPerm ->
-        Triple(dismissedAlerts, dismissedReminders, hasPerm)
+        _hasNotificationPermission,
+        pendingSyncQueue.items,
+        _isDrainingQueue
+    ) { dismissedAlerts, dismissedReminders, hasPerm, pendingQueue, isDraining ->
+        LocalUiFlags(
+            dismissedAlerts = dismissedAlerts,
+            dismissedReminders = dismissedReminders,
+            hasNotificationPermission = hasPerm,
+            pendingQueue = pendingQueue,
+            isDrainingQueue = isDraining
+        )
     }
 
     val uiState: StateFlow<FinTrackUiState> = combine(
@@ -363,9 +407,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         computeUiState(
             snapshot = snapshot,
             month = month,
-            dismissedKeys = flags.first,
-            dismissedReminderKeys = flags.second,
-            hasNotificationPermission = flags.third,
+            dismissedKeys = flags.dismissedAlerts,
+            dismissedReminderKeys = flags.dismissedReminders,
+            hasNotificationPermission = flags.hasNotificationPermission,
+            pendingQueue = flags.pendingQueue,
+            isDrainingQueue = flags.isDrainingQueue,
             parity = parity,
             isSignedIn = conn.authMode == AuthMode.CONNECTED
         )
@@ -378,6 +424,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             dismissedKeys = emptySet(),
             dismissedReminderKeys = emptySet(),
             hasNotificationPermission = _hasNotificationPermission.value,
+            pendingQueue = pendingSyncQueue.snapshot(),
+            isDrainingQueue = _isDrainingQueue.value,
             parity = _serverParityState.value,
             isSignedIn = initialMode == AuthMode.CONNECTED
         )
@@ -385,6 +433,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     init {
         billReminderHelper.syncBackgroundSchedule(repository.snapshot.value.settings.billRemindersEnabled)
+        registerNetworkCallback()
         viewModelScope.launch {
             repository.snapshot.collect { snap ->
                 evaluateAndDispatchCurrentMonthNotifications(snap)
@@ -394,7 +443,43 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         if (initialMode == AuthMode.CONNECTED) {
             syncFromBackend(silent = true)
             checkHealthQuietly()
+            loadPayeesIfNeeded()
         }
+    }
+
+    override fun onCleared() {
+        unregisterNetworkCallback()
+        super.onCleared()
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (isConnected() && pendingSyncQueue.snapshot().isNotEmpty()) {
+                        viewModelScope.launch {
+                            drainPendingQueueInternal(refreshAfterIfSynced = true)
+                        }
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            connectivityManager = cm
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        runCatching {
+            val cb = networkCallback
+            if (cb != null) {
+                connectivityManager?.unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+        connectivityManager = null
     }
 
     private fun evaluateAndDispatchCurrentMonthNotifications(snapshot: FinTrackSnapshot) {
@@ -484,6 +569,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         _connectionState.value.authMode == AuthMode.CONNECTED && backend.isAuthenticated()
 
     private fun handleSessionExpired() {
+        payeesLoadedForSession = false
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
         _connectionState.update {
@@ -580,6 +666,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     checkHealthQuietly()
+                    loadPayeesIfNeeded()
                     syncFromBackend(silent = false)
                 }
                 .onFailure { err ->
@@ -609,7 +696,19 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun clearPendingQueueOnSignOut() {
+        val cleared = pendingSyncQueue.clear()
+        cleared.forEach { item ->
+            item.localTransactionId?.let { txId ->
+                repository.discardPendingTransaction(txId, reverseBalanceEffect = item.applyBalanceEffect)
+            }
+        }
+        PendingSyncWorker.cancel(getApplication())
+    }
+
     fun signOut() {
+        clearPendingQueueOnSignOut()
+        payeesLoadedForSession = false
         backend.signOutLocal()
         _advisorState.value = AdvisorUiState()
         _serverParityState.value = ServerParityState()
@@ -629,6 +728,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             backend.signOutAllDevices()
                 .onSuccess {
+                    clearPendingQueueOnSignOut()
+                    payeesLoadedForSession = false
                     _advisorState.value = AdvisorUiState()
                     _serverParityState.value = ServerParityState()
                     _monthReportState.value = MonthReportUiState()
@@ -643,9 +744,25 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     notify("Signed out on all devices")
                 }
                 .onFailure { err ->
-                    notify(backend.formatError(err))
+                    val msg = if (backend.isNoConnectionError(err)) {
+                        "You're offline. This change needs a connection."
+                    } else {
+                        backend.formatError(err)
+                    }
+                    notify(msg)
                 }
         }
+    }
+
+    private fun mergeRemotePreservingPending(remote: FinTrackSnapshot) {
+        val pending = pendingSyncQueue.snapshot()
+        val preserveIds = pending.mapNotNull { it.localTransactionId }.toSet()
+        val balanceIds = pending.filter { it.applyBalanceEffect }.mapNotNull { it.localTransactionId }.toSet()
+        repository.mergeRemoteSnapshot(
+            remote = remote,
+            preservePendingIds = preserveIds,
+            pendingApplyBalanceIds = balanceIds
+        )
     }
 
     private suspend fun refreshServerParityData(includeSettingsAndUsage: Boolean) {
@@ -668,6 +785,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             val aiUsageDef = if (includeSettingsAndUsage) {
                 async { backend.fetchAiUsage() }
             } else null
+            val paySettingsDef = if (includeSettingsAndUsage) {
+                async { backend.fetchPaySettingsInfo() }
+            } else null
+            val reviewDef = if (_serverParityState.value.reviewTransactions != null) {
+                async { backend.fetchReviewRows() }
+            } else null
 
             val forecastRes = forecastDef.await()
             val subsRes = subsDef.await()
@@ -675,8 +798,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             val netWorthRes = netWorthDef.await()
             val estIncomeRes = estIncomeDef?.await()
             val aiUsageRes = aiUsageDef?.await()
+            val paySettingsRes = paySettingsDef?.await()
+            val reviewRes = reviewDef?.await()
 
             _serverParityState.update { current ->
+                val payInfo = paySettingsRes?.getOrNull()
                 current.copy(
                     serverForecast = forecastRes.getOrNull(),
                     forecastFallbackActive = forecastRes.isFailure,
@@ -687,9 +813,88 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         .getOrElse { current.serverNetWorthHistory },
                     forecastEstimateIncome = estIncomeRes?.getOrElse { current.forecastEstimateIncome }
                         ?: current.forecastEstimateIncome,
-                    aiUsage = aiUsageRes?.getOrElse { current.aiUsage } ?: current.aiUsage
+                    aiUsage = aiUsageRes?.getOrElse { current.aiUsage } ?: current.aiUsage,
+                    payTitle = if (payInfo != null) payInfo.payTitle else current.payTitle,
+                    payIncomeNames = if (payInfo != null) payInfo.incomeNames else current.payIncomeNames,
+                    reviewTransactions = reviewRes?.getOrElse { current.reviewTransactions }
+                        ?: current.reviewTransactions
                 )
             }
+        }
+    }
+
+    private suspend fun drainPendingQueueInternal(
+        refreshAfterIfSynced: Boolean,
+        notifyIfNoConnection: Boolean = false
+    ) {
+        if (!isConnected()) return
+        if (pendingSyncQueue.snapshot().isEmpty()) return
+
+        _isDrainingQueue.value = true
+        val report = try {
+            PendingSyncCoordinator.drain(pendingSyncQueue, backend)
+        } finally {
+            _isDrainingQueue.value = false
+        }
+
+        report.permanentFailures.forEach { (failedItem, errorMsg) ->
+            failedItem.localTransactionId?.let { txId ->
+                repository.discardPendingTransaction(txId, reverseBalanceEffect = failedItem.applyBalanceEffect)
+            }
+            notify(errorMsg)
+        }
+
+        if (pendingSyncQueue.snapshot().isEmpty()) {
+            PendingSyncWorker.cancel(getApplication())
+        }
+
+        if (report.synced.isNotEmpty()) {
+            if (refreshAfterIfSynced) {
+                val currentSnapshot = repository.snapshot.value
+                backend.fetchFullSnapshot(currentSnapshot)
+                    .onSuccess { remoteSnapshot ->
+                        mergeRemotePreservingPending(remoteSnapshot)
+                        refreshServerParityData(includeSettingsAndUsage = false)
+                        _connectionState.update {
+                            it.copy(
+                                syncError = null,
+                                lastSyncedMillis = System.currentTimeMillis()
+                            )
+                        }
+                    }
+            }
+            val msg = if (report.synced.size == 1) {
+                val one = report.synced.first()
+                "Synced: ${one.label} (${FormatUtils.formatCurrency(one.amount)})"
+            } else {
+                "Synced ${report.synced.size} saves"
+            }
+            notify(msg)
+        } else if (notifyIfNoConnection && report.stoppedByTransientError) {
+            notify("Still offline — saves will sync when connection returns")
+        }
+    }
+
+    fun sendPendingQueueNow() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            drainPendingQueueInternal(refreshAfterIfSynced = true, notifyIfNoConnection = true)
+        }
+    }
+
+    fun discardPendingQueueItem(clientRef: String) {
+        val removed = pendingSyncQueue.remove(clientRef)
+        if (removed?.localTransactionId != null) {
+            repository.discardPendingTransaction(
+                id = removed.localTransactionId,
+                reverseBalanceEffect = removed.applyBalanceEffect
+            )
+        }
+        if (pendingSyncQueue.snapshot().isEmpty()) {
+            PendingSyncWorker.cancel(getApplication())
+        }
+        if (removed != null) {
+            notify("Discarded \"${removed.label}\"")
         }
     }
 
@@ -701,10 +906,13 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
         syncJob = viewModelScope.launch {
             _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            if (pendingSyncQueue.snapshot().isNotEmpty()) {
+                drainPendingQueueInternal(refreshAfterIfSynced = false)
+            }
             val currentSnapshot = repository.snapshot.value
             backend.fetchFullSnapshot(currentSnapshot)
                 .onSuccess { remoteSnapshot ->
-                    repository.mergeRemoteSnapshot(remoteSnapshot)
+                    mergeRemotePreservingPending(remoteSnapshot)
                     val mergedSnapshot = repository.snapshot.value
                     val todayKey = FormatUtils.torontoTodayStr()
                     val hasAnyBalance = mergedSnapshot.settings.checkingBalance != 0.0 ||
@@ -716,6 +924,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         repository.recordTodayNetWorthSnapshot()
                     }
                     refreshServerParityData(includeSettingsAndUsage = true)
+                    loadPayeesIfNeeded()
                     _connectionState.update {
                         it.copy(
                             isSyncing = false,
@@ -730,6 +939,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
                     if (!silent && msg.isNotBlank()) notify(msg)
                 }
+        }
+    }
+
+    private fun formatMutationError(err: Throwable): String {
+        return if (backend.isNoConnectionError(err)) {
+            "You're offline. This change needs a connection."
+        } else {
+            backend.formatError(err)
         }
     }
 
@@ -752,7 +969,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     val currentSnapshot = repository.snapshot.value
                     backend.fetchFullSnapshot(currentSnapshot)
                         .onSuccess { fresh ->
-                            repository.mergeRemoteSnapshot(fresh)
+                            mergeRemotePreservingPending(fresh)
                             refreshServerParityData(includeSettingsAndUsage = false)
                             _connectionState.update {
                                 it.copy(
@@ -769,7 +986,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     notify(successMessage, undoTxId = undoTxId, undoTxIds = undoTxIds)
                 }
                 .onFailure { err ->
-                    val msg = backend.formatError(err)
+                    val msg = formatMutationError(err)
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
                     if (msg.isNotBlank()) notify(msg)
                 }
@@ -847,6 +1064,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         dismissedKeys: Set<String>,
         dismissedReminderKeys: Set<String>,
         hasNotificationPermission: Boolean,
+        pendingQueue: List<PendingSyncItem>,
+        isDrainingQueue: Boolean,
         parity: ServerParityState,
         isSignedIn: Boolean
     ): FinTrackUiState {
@@ -934,6 +1153,15 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         )
         val visibleReminders = paymentReminders.filterNot { it.reminderKey in dismissedReminderKeys }
 
+        val reviewList = if (isSignedIn) {
+            (parity.reviewTransactions ?: activeTx.filter { it.needsReview })
+                .filter { it.needsReview }
+        } else {
+            emptyList()
+        }
+        val visiblePendingQueue = if (isSignedIn) pendingQueue else emptyList()
+        val pendingTxIds = visiblePendingQueue.mapNotNull { it.localTransactionId }.toSet()
+
         return FinTrackUiState(
             selectedMonth = month,
             snapshot = snapshot,
@@ -947,6 +1175,15 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             serverNetWorthHistory = if (isSignedIn) parity.serverNetWorthHistory?.takeIf { it.isNotEmpty() } else null,
             forecastEstimateIncome = parity.forecastEstimateIncome,
             aiUsage = if (isSignedIn) parity.aiUsage else null,
+            payTitle = if (isSignedIn) parity.payTitle else null,
+            payIncomeNames = if (isSignedIn) parity.payIncomeNames else emptyList(),
+            payeeSuggestions = if (isSignedIn) parity.payeeSuggestions else emptyList(),
+            reviewTransactions = reviewList,
+            reviewCount = reviewList.size,
+            isLoadingReview = isSignedIn && parity.isLoadingReview,
+            pendingSyncQueue = visiblePendingQueue,
+            pendingLocalTxIds = pendingTxIds,
+            isDrainingQueue = isSignedIn && isDrainingQueue,
             monthIncome = monthIncome,
             monthExpenses = monthExpenses,
             monthNet = monthIncome - monthExpenses,
@@ -1005,6 +1242,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _notices.emit(SnackbarNotice(message, undoTxId, undoTxIds))
         }
+    }
+
+    fun notifyMessage(message: String) {
+        if (message.isNotBlank()) notify(message)
     }
 
     fun prevMonth() { _selectedMonth.value = _selectedMonth.value.minusMonths(1) }
@@ -1098,38 +1339,204 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             isNew -> "Transaction saved"
             else -> "Transaction updated"
         }
+        if (isNew) {
+            saveNewTransactionWithQueueSupport(
+                tx = tx,
+                applyToBalance = applyToBalance,
+                applyBalanceEffect = !alreadyInCardBalance,
+                autoSplits = autoSplits,
+                successMessage = message
+            )
+            return
+        }
+
+        val isEndingRecurringSeries = isConnected() &&
+            existing != null &&
+            existing.recurrence != Recurrence.NONE &&
+            recurrence == Recurrence.NONE
+
+        if (isEndingRecurringSeries) {
+            viewModelScope.launch {
+                _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+                backend.dryRunUpdateTransaction(
+                    tx = tx,
+                    clearTargetAccount = clearTargetAccount,
+                    clearCreditCard = clearCreditCard
+                ).onSuccess { dryRun ->
+                    if (dryRun.seriesEnded) {
+                        _connectionState.update { it.copy(isSyncing = false) }
+                        _pendingEditSeriesConfirm.value = PendingEditSeriesConfirm(
+                            title = tx.name.ifBlank { existing.name },
+                            removedUpcomingCount = dryRun.removedUpcomingCount,
+                            removedUpcomingTotal = dryRun.removedUpcomingTotal,
+                            transaction = tx,
+                            clearTargetAccount = clearTargetAccount,
+                            clearCreditCard = clearCreditCard,
+                            successMessage = message
+                        )
+                    } else {
+                        executeExistingTransactionUpdate(
+                            tx = tx,
+                            clearTargetAccount = clearTargetAccount,
+                            clearCreditCard = clearCreditCard,
+                            successMessage = message
+                        )
+                    }
+                }.onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+            }
+            return
+        }
+
+        executeExistingTransactionUpdate(
+            tx = tx,
+            clearTargetAccount = clearTargetAccount,
+            clearCreditCard = clearCreditCard,
+            successMessage = message
+        )
+    }
+
+    fun confirmPendingEditSeries() {
+        val pending = _pendingEditSeriesConfirm.value ?: return
+        _pendingEditSeriesConfirm.value = null
+        executeExistingTransactionUpdate(
+            tx = pending.transaction,
+            clearTargetAccount = pending.clearTargetAccount,
+            clearCreditCard = pending.clearCreditCard,
+            successMessage = pending.successMessage
+        )
+    }
+
+    fun dismissPendingEditSeries() {
+        _pendingEditSeriesConfirm.value = null
+    }
+
+    private fun executeExistingTransactionUpdate(
+        tx: Transaction,
+        clearTargetAccount: Boolean,
+        clearCreditCard: Boolean,
+        successMessage: String
+    ) {
         runMutation(
-            successMessage = message,
+            successMessage = successMessage,
             localAction = {
                 repository.upsertTransaction(
                     tx = tx,
-                    isNew = isNew,
-                    applyBalanceEffect = !(isNew && alreadyInCardBalance)
+                    isNew = false,
+                    applyBalanceEffect = true
                 )
-                if (autoSplits.isNotEmpty()) {
-                    repository.contributeMultipleGoals(autoSplits, notePrefix = "Auto-allocate")
-                }
             },
             remoteAction = {
-                var result = backend.upsertTransaction(
+                backend.upsertTransaction(
                     tx = tx,
-                    isNew = isNew,
-                    applyToBalance = if (isNew) applyToBalance else null,
+                    isNew = false,
+                    applyToBalance = null,
                     clearTargetAccount = clearTargetAccount,
                     clearCreditCard = clearCreditCard
                 )
-                if (result.isSuccess && autoSplits.isNotEmpty()) {
+            }
+        )
+    }
+
+    private fun saveNewTransactionWithQueueSupport(
+        tx: Transaction,
+        applyToBalance: Boolean?,
+        applyBalanceEffect: Boolean,
+        autoSplits: List<Pair<String, Double>>,
+        successMessage: String
+    ) {
+        if (!isConnected()) {
+            repository.upsertTransaction(
+                tx = tx,
+                isNew = true,
+                applyBalanceEffect = applyBalanceEffect
+            )
+            if (autoSplits.isNotEmpty()) {
+                repository.contributeMultipleGoals(autoSplits, notePrefix = "Auto-allocate")
+            }
+            notify(successMessage)
+            return
+        }
+
+        val clientRef = UUID.randomUUID().toString()
+        val isIncome = tx.type == TransactionType.INCOME
+        val incomeReq = if (isIncome) backend.buildCreatePaychequeRequest(tx, clientRef) else null
+        val expenseReq = if (!isIncome) backend.buildCreateExpenseRequest(tx, clientRef, applyToBalance) else null
+
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            val result = if (isIncome) {
+                backend.sendQueuedIncome(incomeReq!!)
+            } else {
+                backend.sendQueuedExpense(expenseReq!!)
+            }
+
+            result.onSuccess {
+                var splitFailure: Throwable? = null
+                if (autoSplits.isNotEmpty()) {
                     for ((goalId, splitAmount) in autoSplits) {
                         val splitRes = backend.contributeToGoal(goalId, splitAmount)
                         if (splitRes.isFailure) {
-                            result = splitRes
+                            splitFailure = splitRes.exceptionOrNull()
                             break
                         }
                     }
                 }
-                result
+                val currentSnapshot = repository.snapshot.value
+                backend.fetchFullSnapshot(currentSnapshot)
+                    .onSuccess { fresh ->
+                        mergeRemotePreservingPending(fresh)
+                        refreshServerParityData(includeSettingsAndUsage = false)
+                        _connectionState.update {
+                            it.copy(
+                                isSyncing = false,
+                                syncError = null,
+                                lastSyncedMillis = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                    .onFailure {
+                        refreshServerParityData(includeSettingsAndUsage = false)
+                        _connectionState.update { s -> s.copy(isSyncing = false) }
+                    }
+                if (splitFailure != null) {
+                    notify(formatMutationError(splitFailure))
+                } else {
+                    notify(successMessage)
+                }
+            }.onFailure { err ->
+                if (backend.isNoConnectionError(err)) {
+                    pendingSyncQueue.enqueue(
+                        PendingSyncItem(
+                            clientRef = clientRef,
+                            kind = if (isIncome) "income" else "expense",
+                            label = tx.name,
+                            amount = tx.amount,
+                            queuedAt = System.currentTimeMillis(),
+                            localTransactionId = tx.id,
+                            applyBalanceEffect = applyBalanceEffect,
+                            expenseRequest = expenseReq,
+                            incomeRequest = incomeReq
+                        )
+                    )
+                    PendingSyncWorker.schedule(getApplication())
+                    repository.upsertTransaction(
+                        tx = tx,
+                        isNew = true,
+                        applyBalanceEffect = applyBalanceEffect
+                    )
+                    _connectionState.update { it.copy(isSyncing = false, syncError = null) }
+                    notify("Saved offline · Waiting to sync")
+                } else {
+                    val msg = backend.formatError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
             }
-        )
+        }
     }
 
     fun saveQuickAdd(draft: QuickAddDraft, rawInput: String) {
@@ -1155,31 +1562,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             autoSplits.isNotEmpty() -> "Added ${draft.name} · Auto-allocated ${FormatUtils.formatCurrency(totalAuto)} to savings"
             else -> "Added ${draft.name} (${FormatUtils.formatCurrency(amount)})"
         }
-        runMutation(
-            successMessage = message,
-            localAction = {
-                repository.upsertTransaction(tx, isNew = true)
-                if (autoSplits.isNotEmpty()) {
-                    repository.contributeMultipleGoals(autoSplits, notePrefix = "Auto-allocate")
-                }
-            },
-            remoteAction = {
-                var result = backend.upsertTransaction(
-                    tx = tx,
-                    isNew = true,
-                    applyToBalance = draft.applyToBalance
-                )
-                if (result.isSuccess && autoSplits.isNotEmpty()) {
-                    for ((goalId, splitAmount) in autoSplits) {
-                        val splitRes = backend.contributeToGoal(goalId, splitAmount)
-                        if (splitRes.isFailure) {
-                            result = splitRes
-                            break
-                        }
-                    }
-                }
-                result
-            }
+        saveNewTransactionWithQueueSupport(
+            tx = tx,
+            applyToBalance = draft.applyToBalance,
+            applyBalanceEffect = true,
+            autoSplits = autoSplits,
+            successMessage = message
         )
     }
 
@@ -1529,12 +1917,17 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             coroutineScope {
                 val estDef = async { backend.fetchForecastEstimateIncome() }
                 val usageDef = async { backend.fetchAiUsage() }
+                val payDef = async { backend.fetchPaySettingsInfo() }
                 val estRes = estDef.await()
                 val usageRes = usageDef.await()
+                val payRes = payDef.await()
                 _serverParityState.update { current ->
+                    val payInfo = payRes.getOrNull()
                     current.copy(
                         forecastEstimateIncome = estRes.getOrElse { current.forecastEstimateIncome },
-                        aiUsage = usageRes.getOrElse { current.aiUsage }
+                        aiUsage = usageRes.getOrElse { current.aiUsage },
+                        payTitle = if (payInfo != null) payInfo.payTitle else current.payTitle,
+                        payIncomeNames = if (payInfo != null) payInfo.incomeNames else current.payIncomeNames
                     )
                 }
             }
@@ -1547,6 +1940,176 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             backend.fetchAiUsage().onSuccess { usage ->
                 _serverParityState.update { it.copy(aiUsage = usage) }
             }
+        }
+    }
+
+    fun setPayTitle(title: String?) {
+        if (!isConnected()) return
+        val normalized = title?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.setPayTitle(normalized)
+                .onSuccess {
+                    _serverParityState.update { it.copy(payTitle = normalized) }
+                    refreshServerParityData(includeSettingsAndUsage = true)
+                    _connectionState.update { it.copy(isSyncing = false) }
+                    notify(
+                        if (normalized == null) "Pay detection set to automatic"
+                        else "Pay title set to $normalized"
+                    )
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun setAiDailyCap(cap: Int) {
+        if (!isConnected() || cap < 0) return
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.setAiDailyCap(cap)
+                .onSuccess {
+                    refreshAiUsage()
+                    _connectionState.update { it.copy(isSyncing = false) }
+                    notify("Daily AI limit updated to $cap")
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun loadPayeesIfNeeded() {
+        if (!isConnected() || payeesLoadedForSession) return
+        payeesLoadedForSession = true
+        viewModelScope.launch {
+            backend.fetchPayees()
+                .onSuccess { list ->
+                    _serverParityState.update { it.copy(payeeSuggestions = list) }
+                }
+                .onFailure {
+                    payeesLoadedForSession = false
+                }
+        }
+    }
+
+    // --- Review Queue (Part 6) ---
+
+    fun loadReviewQueue() {
+        if (!isConnected()) return
+        _serverParityState.update { it.copy(isLoadingReview = true) }
+        viewModelScope.launch {
+            backend.fetchReviewRows()
+                .onSuccess { rows ->
+                    _serverParityState.update {
+                        it.copy(reviewTransactions = rows, isLoadingReview = false)
+                    }
+                }
+                .onFailure { err ->
+                    _serverParityState.update { it.copy(isLoadingReview = false) }
+                    val msg = formatMutationError(err)
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun confirmReviewRow(id: String) {
+        confirmReviewRows(listOf(id))
+    }
+
+    fun confirmAllReviewRows() {
+        val ids = uiState.value.reviewTransactions.map { it.id }
+        if (ids.isEmpty()) return
+        confirmReviewRows(ids)
+    }
+
+    private fun confirmReviewRows(ids: List<String>) {
+        if (!isConnected() || ids.isEmpty()) return
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.confirmReviewRows(ids)
+                .onSuccess {
+                    val reviewRes = backend.fetchReviewRows()
+                    val currentSnapshot = repository.snapshot.value
+                    backend.fetchFullSnapshot(currentSnapshot)
+                        .onSuccess { fresh ->
+                            mergeRemotePreservingPending(fresh)
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                        }
+                    reviewRes.onSuccess { rows ->
+                        _serverParityState.update { it.copy(reviewTransactions = rows) }
+                    }
+                    _connectionState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncError = null,
+                            lastSyncedMillis = System.currentTimeMillis()
+                        )
+                    }
+                    notify(if (ids.size == 1) "Row confirmed" else "Confirmed ${ids.size} rows")
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun saveRuleFromReview(matchText: String, category: String, accountName: String?) {
+        val cleanMatch = matchText.trim()
+        if (cleanMatch.isEmpty() || !isConnected()) return
+        val rule = CategoryRule(
+            id = UUID.randomUUID().toString(),
+            matchText = cleanMatch,
+            category = category,
+            accountName = accountName?.takeIf { it.isNotBlank() }
+        )
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.upsertRule(rule, uiState.value.snapshot.creditCards, isNew = true)
+                .onSuccess {
+                    val waitingExpenses = uiState.value.reviewTransactions.filter { row ->
+                        row.type == TransactionType.EXPENSE &&
+                            row.name.contains(cleanMatch, ignoreCase = true) &&
+                            !row.category.equals(category, ignoreCase = true)
+                    }
+                    var updatedCount = 0
+                    for (row in waitingExpenses) {
+                        val updRes = backend.updateTransactionCategory(row.id, category)
+                        if (updRes.isSuccess) {
+                            updatedCount += 1
+                        }
+                    }
+                    val reviewRes = backend.fetchReviewRows()
+                    val currentSnapshot = repository.snapshot.value
+                    backend.fetchFullSnapshot(currentSnapshot)
+                        .onSuccess { fresh ->
+                            mergeRemotePreservingPending(fresh)
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                        }
+                    reviewRes.onSuccess { rows ->
+                        _serverParityState.update { it.copy(reviewTransactions = rows) }
+                    }
+                    _connectionState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncError = null,
+                            lastSyncedMillis = System.currentTimeMillis()
+                        )
+                    }
+                    notify("$updatedCount rows here set to $category")
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
         }
     }
 
@@ -1568,7 +2131,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 .onFailure { err ->
-                    val msg = backend.formatError(err)
+                    val msg = formatMutationError(err)
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
                     if (msg.isNotBlank()) notify(msg)
                 }

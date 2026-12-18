@@ -256,7 +256,7 @@ class FinTrackBackendSyncTest {
         override suspend fun createRule(request: CreateRuleRequest): RuleDto = error("unused")
         override suspend fun updateRule(id: String, request: CreateRuleRequest): RuleDto = error("unused")
         override suspend fun deleteRule(id: String): Response<Unit> = Response.success(Unit)
-        override suspend fun cancelSubscription(seriesKey: String): JsonElement = JsonObject(emptyMap())
+        override suspend fun cancelSubscription(recurringGroupId: String): JsonElement = JsonObject(emptyMap())
         override suspend fun getForecastBuffer(): ForecastBufferDto = ForecastBufferDto(300.0)
         override suspend fun setForecastBuffer(request: SetForecastBufferRequest): ForecastBufferDto = ForecastBufferDto(request.buffer)
         override suspend fun getForecastEstimateIncome(): ForecastEstimateIncomeDto = ForecastEstimateIncomeDto(enabled = true)

@@ -53,12 +53,14 @@ import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +82,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -112,6 +115,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.model.Recurrence
 import com.example.data.model.Transaction
+import com.example.domain.FormatUtils
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import com.example.ui.components.MoreMenuSheetContent
@@ -130,6 +134,7 @@ import com.example.ui.screens.NetWorthScreen
 import com.example.ui.screens.QuickAddScreen
 import com.example.ui.screens.ReceiptScannerScreen
 import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.ReviewQueueScreen
 import com.example.ui.screens.RulesScreen
 import com.example.ui.screens.SavingsScreen
 import com.example.ui.screens.SubscriptionsScreen
@@ -171,6 +176,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object NetWorthRoute
 @Serializable data object CalendarRoute
 @Serializable data object MonthReportRoute
+@Serializable data object ReviewRoute
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -179,6 +185,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val advisorState by viewModel.advisorState.collectAsStateWithLifecycle()
     val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
+    val pendingEditSeriesConfirm by viewModel.pendingEditSeriesConfirm.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val fragmentActivity = remember(context) { context.findFragmentActivity() }
@@ -256,6 +263,13 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     var defaultTxRecurrence by remember { mutableStateOf(Recurrence.NONE) }
     var openAnalyticsBudgetsTab by remember { mutableStateOf(false) }
     var openAnalyticsSpendingTab by remember { mutableStateOf(false) }
+    var pendingSignOutMode by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(showTxDialog) {
+        if (showTxDialog) {
+            viewModel.loadPayeesIfNeeded()
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -326,6 +340,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
         currentDest?.hasRoute(NetWorthRoute::class) == true -> "Net Worth"
         currentDest?.hasRoute(CalendarRoute::class) == true -> "Cash-Flow Calendar"
         currentDest?.hasRoute(MonthReportRoute::class) == true -> "Month Report"
+        currentDest?.hasRoute(ReviewRoute::class) == true -> "Review"
         else -> null
     }
 
@@ -622,6 +637,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                                 },
                                 onOpenReceiptScanner = { navigateSecondary(ReceiptScannerRoute) },
                                 onOpenTrash = { navigateSecondary(TrashRoute) },
+                                onOpenReview = { navigateSecondary(ReviewRoute) },
                                 onNavigateToBudgets = {
                                     openAnalyticsSpendingTab = false
                                     openAnalyticsBudgetsTab = true
@@ -738,6 +754,17 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                                 onOpenLogin = { viewModel.openBackendLogin() }
                             )
                         }
+                        composable<ReviewRoute> {
+                            ReviewQueueScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onOpenEditTransaction = { tx ->
+                                    editingTx = tx
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -745,6 +772,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
 
         if (showMoreSheet) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val isConnected = connectionState.authMode == AuthMode.CONNECTED
             val primaryTiles = listOf(
                 MoreTileEntry(CalendarRoute, "Calendar", Icons.Outlined.CalendarMonth, Emerald400, uiState.upcomingBills.size, "cash-flow_calendar"),
                 MoreTileEntry(NetWorthRoute, "Net Worth", Icons.AutoMirrored.Outlined.TrendingUp, Sky400, uiState.snapshot.settings.investmentAccounts.size, "net_worth_&_investments"),
@@ -753,13 +781,26 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                 MoreTileEntry(SubscriptionsRoute, "Subscriptions", Icons.Outlined.Repeat, Amber400, uiState.paymentReminders.size, "subscriptions"),
                 MoreTileEntry(AdvisorRoute, "Ask AI", Icons.Outlined.AutoAwesome, Emerald400, 0, "ask_fintrack_ai")
             )
-            val utilityTiles = listOf(
-                MoreTileEntry(MonthReportRoute, "Month report", Icons.Outlined.Assessment, Emerald400, 0, "month_report"),
-                MoreTileEntry(ReceiptScannerRoute, "Scan Receipt", Icons.Outlined.DocumentScanner, Sky400, 0, "scan_receipt"),
-                MoreTileEntry(QuickAddRoute, "Quick Add", Icons.Outlined.Bolt, Amber400, 0, "quick_add"),
-                MoreTileEntry(RulesRoute, "Rules", Icons.Outlined.AutoFixHigh, Violet400, 0, "rules"),
-                MoreTileEntry(TrashRoute, "Trash", Icons.Outlined.DeleteOutline, if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400, uiState.trashedTransactions.size, "trash")
-            )
+            val utilityTiles = buildList {
+                if (isConnected) {
+                    add(
+                        MoreTileEntry(
+                            route = ReviewRoute,
+                            label = "Review",
+                            icon = Icons.Outlined.FactCheck,
+                            accent = if (uiState.reviewCount > 0) Amber400 else Emerald400,
+                            badgeCount = uiState.reviewCount,
+                            testTagKey = "review",
+                            explicitTestTag = "more_tile_review"
+                        )
+                    )
+                }
+                add(MoreTileEntry(MonthReportRoute, "Month report", Icons.Outlined.Assessment, Emerald400, 0, "month_report"))
+                add(MoreTileEntry(ReceiptScannerRoute, "Scan Receipt", Icons.Outlined.DocumentScanner, Sky400, 0, "scan_receipt"))
+                add(MoreTileEntry(QuickAddRoute, "Quick Add", Icons.Outlined.Bolt, Amber400, 0, "quick_add"))
+                add(MoreTileEntry(RulesRoute, "Rules", Icons.Outlined.AutoFixHigh, Violet400, 0, "rules"))
+                add(MoreTileEntry(TrashRoute, "Trash", Icons.Outlined.DeleteOutline, if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400, uiState.trashedTransactions.size, "trash"))
+            }
             ModalBottomSheet(
                 onDismissRequest = {
                     showMoreSheet = false
@@ -780,9 +821,13 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                     forecastEstimateIncome = uiState.forecastEstimateIncome,
                     debtInterestEnabled = uiState.snapshot.settings.debtInterestEnabled,
                     aiUsage = uiState.aiUsage,
+                    payTitle = uiState.payTitle,
+                    payIncomeNames = uiState.payIncomeNames,
                     onUpdateForecastBuffer = { buffer -> viewModel.updateForecastBuffer(buffer) },
                     onToggleForecastEstimateIncome = { enabled -> viewModel.setForecastEstimateIncome(enabled) },
                     onToggleDebtInterest = { enabled -> viewModel.toggleDebtInterest(enabled) },
+                    onSelectPayTitle = { title -> viewModel.setPayTitle(title) },
+                    onSaveAiDailyCap = { cap -> viewModel.setAiDailyCap(cap) },
                     onSelectTheme = { preset -> viewModel.setAppTheme(preset) },
                     onNavigate = { navigateSecondary(it) },
                     onToggleBiometricLock = { wantEnabled ->
@@ -814,11 +859,19 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                     },
                     onSignOut = {
                         showMoreSheet = false
-                        viewModel.signOut()
+                        if (uiState.pendingSyncQueue.isNotEmpty()) {
+                            pendingSignOutMode = "local"
+                        } else {
+                            viewModel.signOut()
+                        }
                     },
                     onSignOutAllDevices = {
                         showMoreSheet = false
-                        viewModel.signOutAllDevices()
+                        if (uiState.pendingSyncQueue.isNotEmpty()) {
+                            pendingSignOutMode = "all"
+                        } else {
+                            viewModel.signOutAllDevices()
+                        }
                     },
                     onOpenBackendLogin = {
                         showMoreSheet = false
@@ -834,6 +887,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                 creditCards = uiState.snapshot.creditCards,
                 debts = uiState.snapshot.debts,
                 savingsGoals = uiState.snapshot.savingsGoals,
+                payeeSuggestions = uiState.payeeSuggestions,
                 defaultRecurrence = defaultTxRecurrence,
                 onDismiss = { showTxDialog = false },
                 onSave = { form ->
@@ -861,6 +915,74 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                         baseAmount = form.baseAmount,
                         updateTax = true
                     )
+                }
+            )
+        }
+
+        pendingEditSeriesConfirm?.let { confirm ->
+            val billWord = if (confirm.removedUpcomingCount == 1) "bill" else "bills"
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingEditSeries() },
+                containerColor = Zinc900,
+                titleContentColor = Zinc100,
+                title = { Text("End repeating series?", style = MaterialTheme.typography.titleLarge) },
+                text = {
+                    Text(
+                        text = "This ends the \"${confirm.title}\" series and removes ${confirm.removedUpcomingCount} upcoming $billWord (${FormatUtils.formatCurrency(confirm.removedUpcomingTotal)}).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Zinc300
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.confirmPendingEditSeries() },
+                        modifier = Modifier.testTag("confirm_end_series_edit_button")
+                    ) {
+                        Text("Confirm", color = Rose400)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissPendingEditSeries() }) {
+                        Text("Cancel", color = Zinc400)
+                    }
+                }
+            )
+        }
+
+        pendingSignOutMode?.let { mode ->
+            val count = uiState.pendingSyncQueue.size
+            val warningText = if (count == 1) {
+                "1 save hasn't synced yet. Signing out will clear queued offline saves on this device."
+            } else {
+                "$count saves haven't synced yet. Signing out will clear queued offline saves on this device."
+            }
+            AlertDialog(
+                onDismissRequest = { pendingSignOutMode = null },
+                containerColor = Zinc900,
+                titleContentColor = Zinc100,
+                title = { Text("Unsynced saves", style = MaterialTheme.typography.titleLarge) },
+                text = {
+                    Text(
+                        text = warningText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Zinc300
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingSignOutMode = null
+                            if (mode == "all") viewModel.signOutAllDevices() else viewModel.signOut()
+                        },
+                        modifier = Modifier.testTag("confirm_sign_out_anyway_button")
+                    ) {
+                        Text("Sign out anyway", color = Rose400)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSignOutMode = null }) {
+                        Text("Cancel", color = Zinc400)
+                    }
                 }
             )
         }

@@ -36,10 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.ReceiptLong
@@ -125,6 +127,7 @@ fun LedgerScreen(
     onOpenAddTransaction: (Transaction?) -> Unit,
     onOpenReceiptScanner: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenReview: () -> Unit = {},
     onNavigateToBudgets: () -> Unit,
     onRequestNotificationPermission: () -> Unit
 ) {
@@ -261,12 +264,12 @@ fun LedgerScreen(
             categoryFilter?.let { put("category", it) }
             resolvedRange.startDate?.let { put("from", it) }
             resolvedRange.endDate?.let { put("to", it) }
-            if (selectedTags.isNotEmpty()) {
-                put("tags", selectedTags.joinToString(","))
+            selectedTags.firstOrNull()?.let { firstTag ->
+                put("tag", firstTag)
             }
-            if (hasNotesOnly) {
-                put("hasNotes", "true")
-            }
+        }
+        if (selectedTags.size > 1 || hasNotesOnly) {
+            viewModel.notifyMessage("The exported file is filtered by the first tag only.")
         }
         val rowsForOffline = filtered
         coroutineScope.launch {
@@ -448,6 +451,39 @@ fun LedgerScreen(
                             testTag = "ledger_add_button"
                         )
                     }
+                }
+            }
+        }
+
+        if (uiState.reviewCount > 0) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    FilterChip(
+                        selected = true,
+                        onClick = onOpenReview,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.FactCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "${uiState.reviewCount} to review",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AmberSurface,
+                            selectedLabelColor = Amber300,
+                            selectedLeadingIconColor = Amber300
+                        ),
+                        modifier = Modifier.testTag("ledger_review_chip")
+                    )
                 }
             }
         }
@@ -668,6 +704,7 @@ fun LedgerScreen(
                                 selectedTags = selectedTags,
                                 selectionMode = selectionMode,
                                 isSelected = row.id in selectedIds,
+                                isWaitingToSync = row.id in uiState.pendingLocalTxIds,
                                 onToggleSelect = { toggleRowSelection(row.id) },
                                 onToggleTag = ::toggleTag,
                                 onEdit = { onOpenAddTransaction(row) },
@@ -748,6 +785,7 @@ fun LedgerScreen(
                                 selectedTags = selectedTags,
                                 selectionMode = selectionMode,
                                 isSelected = row.id in selectedIds,
+                                isWaitingToSync = row.id in uiState.pendingLocalTxIds,
                                 onToggleSelect = { toggleRowSelection(row.id) },
                                 onToggleTag = ::toggleTag,
                                 onEdit = { onOpenAddTransaction(row) },
@@ -808,6 +846,7 @@ private fun LedgerRowItem(
     selectedTags: Set<String>,
     selectionMode: Boolean,
     isSelected: Boolean,
+    isWaitingToSync: Boolean = false,
     onToggleSelect: () -> Unit,
     onToggleTag: (String) -> Unit,
     onEdit: () -> Unit,
@@ -897,6 +936,25 @@ private fun LedgerRowItem(
                             .clip(RoundedCornerShape(4.dp))
                             .background(AmberSurface)
                             .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (isWaitingToSync) {
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CloudOff,
+                        contentDescription = "Waiting to sync",
+                        tint = Amber300,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Waiting to sync",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Amber300
                     )
                 }
             }

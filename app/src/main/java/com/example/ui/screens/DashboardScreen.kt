@@ -22,8 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -34,10 +36,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -82,6 +86,8 @@ import com.example.ui.components.MoneyText
 import com.example.ui.components.StaggeredEntryContainer
 import com.example.ui.components.UpcomingRemindersBanner
 import com.example.ui.theme.Amber400
+import com.example.ui.theme.AmberBorder
+import com.example.ui.theme.AmberSurface
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldSurface
 import com.example.ui.theme.GlassBorder
@@ -125,6 +131,8 @@ fun DashboardScreen(
     var showSyncChecking by remember { mutableStateOf(false) }
     var showExpectedPay by remember { mutableStateOf(false) }
     var showEditBuffer by remember { mutableStateOf(false) }
+    var showPendingQueueDialog by remember { mutableStateOf(false) }
+    var discardConfirmItem by remember { mutableStateOf<com.example.data.PendingSyncItem?>(null) }
 
     val forecast = uiState.forecast
     val isCurrentMonth = uiState.selectedMonth == FormatUtils.torontoYearMonth()
@@ -232,6 +240,50 @@ fun DashboardScreen(
                         color = Emerald400,
                         trackColor = GlassBorder
                     )
+                }
+
+                AnimatedVisibility(
+                    visible = uiState.pendingSyncQueue.isNotEmpty(),
+                    enter = fadeIn(tween(200)) + expandVertically(),
+                    exit = fadeOut(tween(160)) + shrinkVertically()
+                ) {
+                    val count = uiState.pendingSyncQueue.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AmberSurface)
+                            .border(1.dp, AmberBorder, RoundedCornerShape(14.dp))
+                            .clickable { showPendingQueueDialog = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("dashboard_pending_sync_badge"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudOff,
+                                contentDescription = null,
+                                tint = Amber400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "$count waiting to sync",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Amber400
+                            )
+                        }
+                        Text(
+                            text = if (uiState.isDrainingQueue) "Syncing…" else "View",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Amber400
+                        )
+                    }
                 }
 
                 AnimatedVisibility(
@@ -955,6 +1007,139 @@ fun DashboardScreen(
             currentNextDate = uiState.snapshot.settings.expectedPayNextDate,
             onDismiss = { showExpectedPay = false },
             onSave = { amt, cadence, date -> viewModel.updateExpectedPay(amt, cadence, date) }
+        )
+    }
+
+    if (showPendingQueueDialog) {
+        if (uiState.pendingSyncQueue.isEmpty()) {
+            showPendingQueueDialog = false
+        } else {
+            AlertDialog(
+                onDismissRequest = { showPendingQueueDialog = false },
+                containerColor = Zinc900,
+                titleContentColor = Zinc100,
+                title = {
+                    Text(
+                        text = "${uiState.pendingSyncQueue.size} waiting to sync",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "These saves are queued on this device and will send automatically when you're back online.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Zinc400
+                        )
+                        uiState.pendingSyncQueue.forEachIndexed { idx, item ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Zinc100,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (item.kind == "income") "Income" else "Expense",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Zinc500
+                                        )
+                                    }
+                                    MoneyText(
+                                        text = if (item.kind == "income") {
+                                            "+${FormatUtils.formatCurrency(item.amount)}"
+                                        } else {
+                                            "-${FormatUtils.formatCurrency(item.amount)}"
+                                        },
+                                        color = if (item.kind == "income") Emerald400 else Zinc100,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        enabled = !uiState.isDrainingQueue,
+                                        onClick = { viewModel.sendPendingQueueNow() }
+                                    ) {
+                                        Text("Send now", color = Emerald400)
+                                    }
+                                    TextButton(
+                                        enabled = !uiState.isDrainingQueue,
+                                        onClick = { discardConfirmItem = item }
+                                    ) {
+                                        Text("Discard", color = Rose400)
+                                    }
+                                }
+                            }
+                            if (idx < uiState.pendingSyncQueue.lastIndex) {
+                                HorizontalDivider(color = GlassBorder)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !uiState.isDrainingQueue,
+                        onClick = { viewModel.sendPendingQueueNow() }
+                    ) {
+                        Text(if (uiState.isDrainingQueue) "Syncing…" else "Send now", color = Emerald400)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showPendingQueueDialog = false }) {
+                        Text("Close", color = Zinc400)
+                    }
+                }
+            )
+        }
+    }
+
+    discardConfirmItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { discardConfirmItem = null },
+            containerColor = Zinc900,
+            titleContentColor = Zinc100,
+            title = { Text("Discard queued save?", style = MaterialTheme.typography.titleLarge) },
+            text = {
+                Text(
+                    text = "Remove \"${item.label}\" (${FormatUtils.formatCurrency(item.amount)}) from this device without sending it to the server?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Zinc300
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.discardPendingQueueItem(item.clientRef)
+                        discardConfirmItem = null
+                    }
+                ) {
+                    Text("Discard", color = Rose400)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardConfirmItem = null }) {
+                    Text("Cancel", color = Zinc400)
+                }
+            }
         )
     }
 }

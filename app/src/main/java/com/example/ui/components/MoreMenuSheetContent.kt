@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -30,15 +33,19 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppThemePreset
@@ -79,7 +87,8 @@ data class MoreTileEntry(
     val icon: ImageVector,
     val accent: Color = Zinc300,
     val badgeCount: Int = 0,
-    val testTagKey: String = label.lowercase().replace(" ", "_")
+    val testTagKey: String = label.lowercase().replace(" ", "_"),
+    val explicitTestTag: String? = null
 )
 
 private enum class MoreSheetTab(val label: String) {
@@ -99,9 +108,13 @@ fun MoreMenuSheetContent(
     forecastEstimateIncome: Boolean = true,
     debtInterestEnabled: Boolean = true,
     aiUsage: AiUsageStatus? = null,
+    payTitle: String? = null,
+    payIncomeNames: List<String> = emptyList(),
     onUpdateForecastBuffer: (Double) -> Unit = {},
     onToggleForecastEstimateIncome: (Boolean) -> Unit = {},
     onToggleDebtInterest: (Boolean) -> Unit = {},
+    onSelectPayTitle: (String?) -> Unit = {},
+    onSaveAiDailyCap: (Int) -> Unit = {},
     onSelectTheme: (AppThemePreset) -> Unit,
     onNavigate: (Any) -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
@@ -229,9 +242,13 @@ fun MoreMenuSheetContent(
                             forecastEstimateIncome = forecastEstimateIncome,
                             debtInterestEnabled = debtInterestEnabled,
                             aiUsage = aiUsage,
+                            payTitle = payTitle,
+                            payIncomeNames = payIncomeNames,
                             onEditForecastBuffer = { showBufferDialog = true },
                             onToggleForecastEstimateIncome = onToggleForecastEstimateIncome,
-                            onToggleDebtInterest = onToggleDebtInterest
+                            onToggleDebtInterest = onToggleDebtInterest,
+                            onSelectPayTitle = onSelectPayTitle,
+                            onSaveAiDailyCap = onSaveAiDailyCap
                         )
                     }
 
@@ -268,16 +285,33 @@ fun MoreMenuSheetContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerParitySettingsPanel(
     forecastBuffer: Double,
     forecastEstimateIncome: Boolean,
     debtInterestEnabled: Boolean,
     aiUsage: AiUsageStatus?,
+    payTitle: String?,
+    payIncomeNames: List<String>,
     onEditForecastBuffer: () -> Unit,
     onToggleForecastEstimateIncome: (Boolean) -> Unit,
-    onToggleDebtInterest: (Boolean) -> Unit
+    onToggleDebtInterest: (Boolean) -> Unit,
+    onSelectPayTitle: (String?) -> Unit,
+    onSaveAiDailyCap: (Int) -> Unit
 ) {
+    var aiCapText by remember { mutableStateOf(aiUsage?.limit?.toString().orEmpty()) }
+    LaunchedEffect(aiUsage?.limit) {
+        aiUsage?.limit?.let { aiCapText = it.toString() }
+    }
+    val parsedCap = aiCapText.trim().toIntOrNull()
+    val canSaveCap = parsedCap != null && parsedCap >= 0
+    val payTitleOptions = remember(payTitle, payIncomeNames) {
+        val list = LinkedHashSet<String>()
+        payIncomeNames.forEach { it.trim().takeIf { s -> s.isNotEmpty() }?.let(list::add) }
+        payTitle?.trim()?.takeIf { it.isNotEmpty() }?.let(list::add)
+        list.toList()
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -449,6 +483,113 @@ private fun ServerParitySettingsPanel(
                     color = if (aiUsage != null) Emerald400 else Zinc400
                 )
             }
+
+            HorizontalDivider(color = GlassBorder)
+
+            // Part 4: Which income is your pay
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_pay_title_section"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Which income is your pay",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = if (payTitle.isNullOrBlank()) {
+                        "Currently: Detect automatically"
+                    } else {
+                        "Currently: $payTitle"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = payTitle.isNullOrBlank(),
+                        onClick = { onSelectPayTitle(null) },
+                        label = { Text("Detect automatically", style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Emerald400,
+                            selectedLabelColor = Zinc950,
+                            containerColor = Zinc850,
+                            labelColor = Zinc300
+                        ),
+                        modifier = Modifier.testTag("settings_pay_title_auto_chip")
+                    )
+                    payTitleOptions.forEach { option ->
+                        FilterChip(
+                            selected = payTitle.equals(option, ignoreCase = true),
+                            onClick = { onSelectPayTitle(option) },
+                            label = { Text(option, style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Emerald400,
+                                selectedLabelColor = Zinc950,
+                                containerColor = Zinc850,
+                                labelColor = Zinc300
+                            )
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = GlassBorder)
+
+            // Part 4: Daily AI limit
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_daily_cap_section"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Daily AI limit",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = aiCapText,
+                        onValueChange = { raw ->
+                            aiCapText = raw.filter { it.isDigit() }
+                        },
+                        label = { Text("Calls per day") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_ai_daily_cap_input")
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = canSaveCap) {
+                                parsedCap?.let { onSaveAiDailyCap(it) }
+                            }
+                            .testTag("settings_ai_daily_cap_save_button"),
+                        color = if (canSaveCap) EmeraldSurface else Zinc850,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "Save",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (canSaveCap) Emerald400 else Zinc500,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -491,7 +632,7 @@ private fun MoreMenuTile(
             .clip(RoundedCornerShape(16.dp))
             .border(0.75.dp, GlassBorder, RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .testTag("more_menu_${tile.testTagKey}"),
+            .testTag(tile.explicitTestTag ?: "more_menu_${tile.testTagKey}"),
         color = Zinc900,
         shape = RoundedCornerShape(16.dp)
     ) {

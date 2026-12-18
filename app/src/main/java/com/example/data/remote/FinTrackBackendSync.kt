@@ -19,10 +19,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.io.IOException
 import java.time.Instant
+import java.util.UUID
 
 data class AdvisorMessage(
     val id: String,
@@ -72,8 +75,34 @@ class FinTrackBackendSync internal constructor(
 
     fun resetBaseUrl(): String = authStore.resetBaseUrl()
 
-    fun formatError(throwable: Throwable): String =
-        clientOrNull?.formatError(throwable) ?: throwable.localizedMessage.orEmpty()
+    private val errorJson = kotlinx.serialization.json.Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    fun formatError(throwable: Throwable): String {
+        clientOrNull?.let { return it.formatError(throwable) }
+        if (throwable is retrofit2.HttpException) {
+            val rawBody = runCatching { throwable.response()?.errorBody()?.string() }.getOrNull()
+            val parsed = rawBody?.let {
+                runCatching { errorJson.decodeFromString<ApiErrorResponse>(it) }.getOrNull()
+            }
+            val serverMsg = parsed?.error?.takeIf { it.isNotBlank() }
+                ?: parsed?.message?.takeIf { it.isNotBlank() }
+            if (serverMsg != null) return serverMsg
+        }
+        return throwable.localizedMessage.orEmpty()
+    }
+
+    fun isNoConnectionError(throwable: Throwable): Boolean {
+        var cur: Throwable? = throwable
+        while (cur != null) {
+            if (cur is retrofit2.HttpException) return false
+            if (cur is IOException) return true
+            cur = cur.cause
+        }
+        return false
+    }
 
     suspend fun testHealth(): Result<HealthResponse> = withContext(ioDispatcher) {
         runSuspendCatching { apiProvider().getHealth() }
@@ -192,90 +221,186 @@ class FinTrackBackendSync internal constructor(
 
     // --- Mutations ---
 
+    fun buildCreatePaychequeRequest(
+        tx: Transaction,
+        clientRef: String
+    ): CreatePaychequeRequest {
+        val recKey = tx.recurrence.toApiKey()
+        val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
+        val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
+        return CreatePaychequeRequest(
+            name = tx.name,
+            amount = tx.amount,
+            paymentDate = tx.date,
+            recurrence = recKey,
+            notes = cleanNotes,
+            tags = cleanTags,
+            clientRef = clientRef
+        )
+    }
+
+    fun buildCreateExpenseRequest(
+        tx: Transaction,
+        clientRef: String,
+        applyToBalance: Boolean? = null
+    ): CreateExpenseRequest {
+        val recKey = tx.recurrence.toApiKey()
+        val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
+        val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
+        val hasTarget = !tx.toAccountId.isNullOrBlank()
+        val taxExclusive = tx.isTaxExclusive == true
+        val sendAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else tx.amount
+        val sendTaxExclusive = if (taxExclusive) true else null
+        val sendTaxRate = if (taxExclusive) tx.taxRate else null
+        val sendBaseAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else null
+        return CreateExpenseRequest(
+            name = tx.name,
+            amount = sendAmount,
+            dueDate = tx.date,
+            category = tx.category,
+            isPaid = tx.isPaid,
+            creditCardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+            targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
+            applyToBalance = applyToBalance,
+            isTaxExclusive = sendTaxExclusive,
+            taxRate = sendTaxRate,
+            baseAmount = sendBaseAmount,
+            recurrence = recKey,
+            notes = cleanNotes,
+            tags = cleanTags,
+            clientRef = clientRef
+        )
+    }
+
+    fun buildUpdateExpenseRequest(
+        tx: Transaction,
+        clearTargetAccount: Boolean = false,
+        clearCreditCard: Boolean = false
+    ): UpdateExpenseRequest {
+        val recKey = tx.recurrence.toApiKey()
+        val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
+        val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
+        val hasTarget = !tx.toAccountId.isNullOrBlank()
+        val taxExclusive = tx.isTaxExclusive == true
+        val sendAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else tx.amount
+        val sendTaxExclusive = when {
+            taxExclusive -> true
+            tx.isTaxExclusive == false -> false
+            else -> null
+        }
+        val sendTaxRate = if (taxExclusive) tx.taxRate else null
+        val sendBaseAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else null
+        val isIncome = tx.type == TransactionType.INCOME
+        val cardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null
+        return UpdateExpenseRequest(
+            name = tx.name,
+            amount = if (isIncome) tx.amount else sendAmount,
+            dueDate = if (isIncome) null else tx.date,
+            paymentDate = if (isIncome) tx.date else null,
+            category = tx.category,
+            isPaid = tx.isPaid,
+            creditCardId = cardId,
+            targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
+            isTaxExclusive = if (isIncome) null else sendTaxExclusive,
+            taxRate = if (isIncome) null else sendTaxRate,
+            baseAmount = if (isIncome) null else sendBaseAmount,
+            recurrence = recKey,
+            notes = cleanNotes,
+            tags = cleanTags,
+            clearTargetAccount = clearTargetAccount && !hasTarget,
+            clearCreditCard = (clearCreditCard || hasTarget) && cardId == null
+        )
+    }
+
     suspend fun upsertTransaction(
         tx: Transaction,
         isNew: Boolean,
         applyToBalance: Boolean? = null,
         clearTargetAccount: Boolean = false,
-        clearCreditCard: Boolean = false
+        clearCreditCard: Boolean = false,
+        clientRef: String? = null
     ): Result<Unit> =
         withContext(ioDispatcher) {
             runSuspendCatching {
                 val api = apiProvider()
-                val recKey = tx.recurrence.toApiKey()
-                val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
-                val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
-                val hasTarget = !tx.toAccountId.isNullOrBlank()
-                val taxExclusive = tx.isTaxExclusive == true
-                val sendAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else tx.amount
-                val sendTaxExclusive = when {
-                    taxExclusive -> true
-                    !isNew && tx.isTaxExclusive == false -> false
-                    else -> null
-                }
-                val sendTaxRate = if (taxExclusive) tx.taxRate else null
-                val sendBaseAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else null
-
                 if (isNew) {
+                    val effectiveRef = clientRef?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
                     if (tx.type == TransactionType.INCOME) {
-                        api.createPaycheque(
-                            CreatePaychequeRequest(
-                                name = tx.name,
-                                amount = tx.amount,
-                                paymentDate = tx.date,
-                                recurrence = recKey,
-                                notes = cleanNotes,
-                                tags = cleanTags
-                            )
-                        )
+                        api.createPaycheque(buildCreatePaychequeRequest(tx, effectiveRef))
                     } else {
-                        api.createExpense(
-                            CreateExpenseRequest(
-                                name = tx.name,
-                                amount = sendAmount,
-                                dueDate = tx.date,
-                                category = tx.category,
-                                isPaid = tx.isPaid,
-                                creditCardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
-                                targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
-                                applyToBalance = applyToBalance,
-                                isTaxExclusive = sendTaxExclusive,
-                                taxRate = sendTaxRate,
-                                baseAmount = sendBaseAmount,
-                                recurrence = recKey,
-                                notes = cleanNotes,
-                                tags = cleanTags
-                            )
-                        )
+                        api.createExpense(buildCreateExpenseRequest(tx, effectiveRef, applyToBalance))
                     }
                 } else {
-                    val isIncome = tx.type == TransactionType.INCOME
-                    val cardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null
                     api.updateExpense(
                         id = tx.id,
-                        request = UpdateExpenseRequest(
-                            name = tx.name,
-                            amount = if (isIncome) tx.amount else sendAmount,
-                            dueDate = if (isIncome) null else tx.date,
-                            paymentDate = if (isIncome) tx.date else null,
-                            category = tx.category,
-                            isPaid = tx.isPaid,
-                            creditCardId = cardId,
-                            targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
-                            isTaxExclusive = if (isIncome) null else sendTaxExclusive,
-                            taxRate = if (isIncome) null else sendTaxRate,
-                            baseAmount = if (isIncome) null else sendBaseAmount,
-                            recurrence = recKey,
-                            notes = cleanNotes,
-                            tags = cleanTags,
-                            clearTargetAccount = clearTargetAccount && !hasTarget,
-                            clearCreditCard = (clearCreditCard || hasTarget) && cardId == null
-                        )
+                        request = buildUpdateExpenseRequest(tx, clearTargetAccount, clearCreditCard)
                     )
                 }
                 Unit
             }
         }
+
+    suspend fun sendQueuedExpense(request: CreateExpenseRequest): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().createExpense(request)
+                Unit
+            }
+        }
+
+    suspend fun sendQueuedIncome(request: CreatePaychequeRequest): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().createPaycheque(request)
+                Unit
+            }
+        }
+
+    suspend fun dryRunUpdateTransaction(
+        tx: Transaction,
+        clearTargetAccount: Boolean = false,
+        clearCreditCard: Boolean = false
+    ): Result<EditSeriesDryRunResult> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val raw = apiProvider().updateExpense(
+                id = tx.id,
+                request = buildUpdateExpenseRequest(tx, clearTargetAccount, clearCreditCard),
+                dryRun = 1
+            )
+            FinTrackParityParsers.parseEditSeriesDryRun(raw)
+        }
+    }
+
+    suspend fun updateTransactionCategory(id: String, category: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().updateExpense(id, UpdateExpenseRequest(category = category))
+                Unit
+            }
+        }
+
+    suspend fun fetchPayees(): Result<List<String>> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            FinTrackParityParsers.parsePayees(apiProvider().getPayees())
+        }
+    }
+
+    suspend fun fetchReviewRows(): Result<List<Transaction>> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val response = apiProvider().getLedger(from = "2020-01-01", needsReview = true)
+            response.rows
+                .filter { it.needsReview }
+                .map { it.toDomain(isTrashed = false) }
+        }
+    }
+
+    suspend fun confirmReviewRows(ids: List<String>): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (ids.isEmpty()) return@runSuspendCatching
+            apiProvider().confirmReviewRows(ConfirmReviewRequest(ids = ids))
+            Unit
+        }
+    }
 
     suspend fun markTransactionPaid(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -481,6 +606,30 @@ class FinTrackBackendSync internal constructor(
     suspend fun fetchAiUsage(): Result<AiUsageStatus> = withContext(ioDispatcher) {
         runSuspendCatching {
             FinTrackParityParsers.parseAiUsage(apiProvider().getAiUsage())
+        }
+    }
+
+    suspend fun setAiDailyCap(cap: Int): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().setAiDailyCap(SetAiDailyCapRequest(cap = cap))
+            Unit
+        }
+    }
+
+    suspend fun fetchPaySettingsInfo(): Result<PaySettingsInfo> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            FinTrackParityParsers.extractPaySettingsInfo(apiProvider().getPaySettings())
+        }
+    }
+
+    suspend fun setPayTitle(title: String?): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            val body = JsonObject(
+                mapOf("title" to (cleanTitle?.let { JsonPrimitive(it) } ?: JsonNull))
+            )
+            apiProvider().setPayTitle(body)
+            Unit
         }
     }
 
@@ -844,6 +993,7 @@ class FinTrackBackendSync internal constructor(
             isTaxExclusive = isTaxExclusive,
             taxRate = taxRate,
             baseAmount = baseAmount,
+            needsReview = needsReview,
             deletedAt = deletedMillis
         )
     }
