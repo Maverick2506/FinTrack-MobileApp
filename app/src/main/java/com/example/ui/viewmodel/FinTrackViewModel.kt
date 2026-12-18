@@ -762,14 +762,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun mergeRemotePreservingPending(remote: FinTrackSnapshot) {
-        val pending = pendingSyncQueue.snapshot()
-        val preserveIds = pending.mapNotNull { it.localTransactionId }.toSet()
-        val balanceIds = pending.filter { it.applyBalanceEffect }.mapNotNull { it.localTransactionId }.toSet()
-        repository.mergeRemoteSnapshot(
+        val removedAny = mergeRemotePreservingPending(
             remote = remote,
-            preservePendingIds = preserveIds,
-            pendingApplyBalanceIds = balanceIds
+            pendingSyncQueue = pendingSyncQueue,
+            repository = repository
         )
+        if (removedAny && pendingSyncQueue.snapshot().isEmpty()) {
+            PendingSyncWorker.cancel(getApplication())
+        }
     }
 
     private suspend fun refreshServerParityData(includeSettingsAndUsage: Boolean) {
@@ -1534,7 +1534,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     )
                     PendingSyncWorker.schedule(getApplication())
                     repository.upsertTransaction(
-                        tx = tx,
+                        tx = tx.copy(clientRef = clientRef),
                         isNew = true,
                         applyBalanceEffect = applyBalanceEffect
                     )
@@ -2731,5 +2731,31 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
         repository.loadSampleWorkspace()
         notify("Sample budget loaded")
+    }
+
+    companion object {
+        internal fun mergeRemotePreservingPending(
+            remote: FinTrackSnapshot,
+            pendingSyncQueue: PendingSyncQueue,
+            repository: FinTrackRepository
+        ): Boolean {
+            val remoteClientRefs = remote.transactions
+                .mapNotNull { it.clientRef?.takeIf { ref -> ref.isNotBlank() } }
+                .toSet()
+            val pending = pendingSyncQueue.snapshot()
+            val (alreadyOnServer, stillPending) = pending.partition { it.clientRef in remoteClientRefs }
+            alreadyOnServer.forEach { pendingSyncQueue.remove(it.clientRef) }
+            val preserveIds = stillPending.mapNotNull { it.localTransactionId }.toSet()
+            val balanceIds = stillPending
+                .filter { it.applyBalanceEffect }
+                .mapNotNull { it.localTransactionId }
+                .toSet()
+            repository.mergeRemoteSnapshot(
+                remote = remote,
+                preservePendingIds = preserveIds,
+                pendingApplyBalanceIds = balanceIds
+            )
+            return alreadyOnServer.isNotEmpty()
+        }
     }
 }

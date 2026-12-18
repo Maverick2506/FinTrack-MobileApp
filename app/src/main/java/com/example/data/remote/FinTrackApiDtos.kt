@@ -173,7 +173,9 @@ data class LedgerRowDto(
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val taxRate: Double? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val baseAmount: Double? = null,
     val needsReview: Boolean = false,
-    val deletedAt: String? = null
+    val deletedAt: String? = null,
+    val clientRef: String? = null,
+    @SerialName("client_ref") val clientRefSnake: String? = null
 )
 
 @Serializable
@@ -318,6 +320,7 @@ data class CardScheduledPaymentDto(
     val id: String? = null,
     val transactionId: String? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val projectedBalance: Double? = null,
     val date: String? = null,
     val dueDate: String? = null,
     @SerialName("due_date") val dueDateSnake: String? = null,

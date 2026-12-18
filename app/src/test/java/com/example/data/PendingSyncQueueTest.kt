@@ -1,5 +1,9 @@
 package com.example.data
 
+import com.example.data.model.FinTrackSettings
+import com.example.data.model.FinTrackSnapshot
+import com.example.data.model.Transaction
+import com.example.data.model.TransactionType
 import com.example.data.remote.AdjustToZeroRequest
 import com.example.data.remote.BudgetDto
 import com.example.data.remote.BulkDeleteExpensesRequest
@@ -49,6 +53,7 @@ import com.example.data.remote.UpdateCreditCardRequest
 import com.example.data.remote.UpdateDebtRequest
 import com.example.data.remote.UpdateExpenseRequest
 import com.example.data.remote.UpdateSavingsGoalRequest
+import com.example.ui.viewmodel.FinTrackViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
@@ -262,5 +267,106 @@ class PendingSyncQueueTest {
         )
         assertTrue(report.stoppedByTransientError)
         assertEquals(listOf("ref-500", "ref-after"), queue.snapshot().map { it.clientRef })
+    }
+
+    @Test
+    fun mergeRemotePreservingPending_dropsMatchedClientRefAndRemovesFromQueueWithoutResending() = runTest {
+        val dir = Files.createTempDirectory("merge_pending_test").toFile().apply { deleteOnExit() }
+        val queue = PendingSyncQueue(File(dir, "queue.json"))
+        val repo = FinTrackRepository(
+            storeFile = File(dir, "store.json"),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        repo.replaceSnapshot(FinTrackSnapshot(settings = FinTrackSettings(checkingBalance = 1000.0)))
+
+        val itemSynced = sampleExpenseItem("ref-synced", "Coffee", 100L)
+        val itemStillPending = sampleExpenseItem("ref-still", "Lunch", 200L)
+        queue.enqueue(itemSynced)
+        queue.enqueue(itemStillPending)
+
+        repo.upsertTransaction(
+            tx = Transaction(
+                id = itemSynced.localTransactionId!!,
+                name = "Coffee",
+                amount = 12.50,
+                type = TransactionType.EXPENSE,
+                category = "Food & Drink",
+                date = "2026-12-18",
+                isPaid = true,
+                clientRef = "ref-synced"
+            ),
+            isNew = true
+        )
+        repo.upsertTransaction(
+            tx = Transaction(
+                id = itemStillPending.localTransactionId!!,
+                name = "Lunch",
+                amount = 12.50,
+                type = TransactionType.EXPENSE,
+                category = "Food & Drink",
+                date = "2026-12-18",
+                isPaid = true,
+                clientRef = "ref-still"
+            ),
+            isNew = true
+        )
+
+        val sentRefs = mutableListOf<String>()
+        val api = object : QueueStubApi() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
+                DashboardResponseDto(checkingAccount = CheckingAccountDto(currentBalance = 987.50))
+
+            override suspend fun getLedger(
+                from: String?,
+                to: String?,
+                search: String?,
+                needsReview: Boolean?
+            ): LedgerResponseDto = LedgerResponseDto(
+                rows = listOf(
+                    LedgerRowDto(
+                        id = "srv-coffee-1",
+                        name = "Coffee",
+                        amount = 12.50,
+                        date = "2026-12-18",
+                        type = "expense",
+                        category = "Food & Drink",
+                        isPaid = true,
+                        clientRef = "ref-synced"
+                    )
+                )
+            )
+
+            override suspend fun createExpense(request: CreateExpenseRequest): JsonElement {
+                sentRefs.add(request.clientRef.orEmpty())
+                return JsonObject(emptyMap())
+            }
+        }
+
+        val sync = newSync(api)
+        val remote = sync.fetchFullSnapshot(repo.snapshot.value).getOrThrow()
+        assertEquals("ref-synced", remote.transactions.single().clientRef)
+
+        val removedAny = FinTrackViewModel.mergeRemotePreservingPending(
+            remote = remote,
+            pendingSyncQueue = queue,
+            repository = repo
+        )
+
+        assertTrue(removedAny)
+        assertEquals(listOf("ref-still"), queue.snapshot().map { it.clientRef })
+        assertTrue(sentRefs.isEmpty())
+
+        val mergedIds = repo.snapshot.value.transactions.map { it.id }
+        assertTrue("srv-coffee-1" in mergedIds)
+        assertTrue(itemStillPending.localTransactionId in mergedIds)
+        assertFalse(itemSynced.localTransactionId in mergedIds)
+        // Server balance (987.50) minus only the still-pending Lunch (12.50) = 975.00
+        assertEquals(975.00, repo.snapshot.value.settings.checkingBalance, 0.001)
+
+        // Subsequent drain must only send the remaining pending item, never ref-synced
+        val drainReport = PendingSyncCoordinator.drain(queue, sync)
+        assertEquals(listOf("ref-still"), sentRefs)
+        assertEquals(listOf("ref-still"), drainReport.synced.map { it.clientRef })
+        assertTrue(queue.snapshot().isEmpty())
     }
 }
