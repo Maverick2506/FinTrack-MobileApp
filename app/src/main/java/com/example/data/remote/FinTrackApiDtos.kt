@@ -3,15 +3,25 @@ package com.example.data.remote
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Sequelize on PostgreSQL (Neon) serializes DECIMAL columns as JSON strings (e.g. "642.80"),
@@ -159,6 +169,9 @@ data class LedgerRowDto(
     val toAccount: String? = null,
     val fromAccountType: String? = null,
     val toAccountType: String? = null,
+    val isTaxExclusive: Boolean? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val taxRate: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val baseAmount: Double? = null,
     val deletedAt: String? = null
 )
 
@@ -170,13 +183,18 @@ data class CreateExpenseRequest(
     val category: String,
     @SerialName("is_paid") val isPaid: Boolean,
     val creditCardId: String? = null,
+    val targetAccountId: String? = null,
+    val applyToBalance: Boolean? = null,
+    val isTaxExclusive: Boolean? = null,
+    val taxRate: Double? = null,
+    val baseAmount: Double? = null,
     val recurrence: String = "none",
     val notes: String? = null,
     val tags: List<String>? = null,
     val clientRef: String? = null
 )
 
-@Serializable
+@Serializable(with = UpdateExpenseRequestSerializer::class)
 data class UpdateExpenseRequest(
     val name: String? = null,
     val amount: Double? = null,
@@ -185,10 +203,80 @@ data class UpdateExpenseRequest(
     val category: String? = null,
     @SerialName("is_paid") val isPaid: Boolean? = null,
     val creditCardId: String? = null,
+    val targetAccountId: String? = null,
+    val isTaxExclusive: Boolean? = null,
+    val taxRate: Double? = null,
+    val baseAmount: Double? = null,
     val recurrence: String? = null,
     val notes: String? = null,
-    val tags: List<String>? = null
+    val tags: List<String>? = null,
+    @Transient val clearTargetAccount: Boolean = false,
+    @Transient val clearCreditCard: Boolean = false
 )
+
+object UpdateExpenseRequestSerializer : KSerializer<UpdateExpenseRequest> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("UpdateExpenseRequest")
+
+    override fun serialize(encoder: Encoder, value: UpdateExpenseRequest) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: error("UpdateExpenseRequestSerializer only supports JSON")
+        val map = LinkedHashMap<String, JsonElement>()
+        value.name?.let { map["name"] = JsonPrimitive(it) }
+        value.amount?.let { map["amount"] = JsonPrimitive(it) }
+        value.dueDate?.let { map["due_date"] = JsonPrimitive(it) }
+        value.paymentDate?.let { map["payment_date"] = JsonPrimitive(it) }
+        value.category?.let { map["category"] = JsonPrimitive(it) }
+        value.isPaid?.let { map["is_paid"] = JsonPrimitive(it) }
+        if (value.creditCardId != null) {
+            map["creditCardId"] = JsonPrimitive(value.creditCardId)
+        } else if (value.clearCreditCard) {
+            map["creditCardId"] = JsonNull
+        }
+        if (value.targetAccountId != null) {
+            map["targetAccountId"] = JsonPrimitive(value.targetAccountId)
+        } else if (value.clearTargetAccount) {
+            map["targetAccountId"] = JsonNull
+        }
+        value.isTaxExclusive?.let {
+            map["isTaxExclusive"] = JsonPrimitive(it)
+            if (!it) {
+                if (value.taxRate == null) map["taxRate"] = JsonNull
+                if (value.baseAmount == null) map["baseAmount"] = JsonNull
+            }
+        }
+        value.taxRate?.let { map["taxRate"] = JsonPrimitive(it) }
+        value.baseAmount?.let { map["baseAmount"] = JsonPrimitive(it) }
+        value.recurrence?.let { map["recurrence"] = JsonPrimitive(it) }
+        value.notes?.let { map["notes"] = JsonPrimitive(it) }
+        value.tags?.let { tags ->
+            map["tags"] = JsonArray(tags.map { JsonPrimitive(it) })
+        }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+
+    override fun deserialize(decoder: Decoder): UpdateExpenseRequest {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: error("UpdateExpenseRequestSerializer only supports JSON")
+        val obj = jsonDecoder.decodeJsonElement().jsonObject
+        return UpdateExpenseRequest(
+            name = obj["name"]?.jsonPrimitive?.contentOrNull,
+            amount = obj["amount"]?.jsonPrimitive?.doubleOrNull,
+            dueDate = obj["due_date"]?.jsonPrimitive?.contentOrNull,
+            paymentDate = obj["payment_date"]?.jsonPrimitive?.contentOrNull,
+            category = obj["category"]?.jsonPrimitive?.contentOrNull,
+            isPaid = obj["is_paid"]?.jsonPrimitive?.booleanOrNull,
+            creditCardId = obj["creditCardId"]?.jsonPrimitive?.contentOrNull,
+            targetAccountId = obj["targetAccountId"]?.jsonPrimitive?.contentOrNull,
+            isTaxExclusive = obj["isTaxExclusive"]?.jsonPrimitive?.booleanOrNull,
+            taxRate = obj["taxRate"]?.jsonPrimitive?.doubleOrNull,
+            baseAmount = obj["baseAmount"]?.jsonPrimitive?.doubleOrNull,
+            recurrence = obj["recurrence"]?.jsonPrimitive?.contentOrNull,
+            notes = obj["notes"]?.jsonPrimitive?.contentOrNull,
+            tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
+        )
+    }
+}
 
 @Serializable
 data class CreatePaychequeRequest(
@@ -273,20 +361,63 @@ data class CreateDebtRequest(
     @SerialName("total_amount") val totalAmount: Double,
     @SerialName("monthly_payment") val monthlyPayment: Double? = null,
     @SerialName("auto_pay") val autoPay: Boolean = false,
+    @SerialName("next_due_date") val nextDueDate: String? = null,
     @SerialName("payment_frequency") val paymentFrequency: String = "monthly",
     @SerialName("interest_rate") val interestRate: Double? = null
 )
 
-@Serializable
+@Serializable(with = UpdateDebtRequestSerializer::class)
 data class UpdateDebtRequest(
     val name: String? = null,
     @SerialName("total_amount") val totalAmount: Double? = null,
     @SerialName("total_remaining") val totalRemaining: Double? = null,
     @SerialName("monthly_payment") val monthlyPayment: Double? = null,
     @SerialName("auto_pay") val autoPay: Boolean? = null,
+    @SerialName("next_due_date") val nextDueDate: String? = null,
     @SerialName("payment_frequency") val paymentFrequency: String? = null,
-    @SerialName("interest_rate") val interestRate: Double? = null
+    @SerialName("interest_rate") val interestRate: Double? = null,
+    @Transient val clearNextDueDate: Boolean = false
 )
+
+object UpdateDebtRequestSerializer : KSerializer<UpdateDebtRequest> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("UpdateDebtRequest")
+
+    override fun serialize(encoder: Encoder, value: UpdateDebtRequest) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: error("UpdateDebtRequestSerializer only supports JSON")
+        val map = LinkedHashMap<String, JsonElement>()
+        value.name?.let { map["name"] = JsonPrimitive(it) }
+        value.totalAmount?.let { map["total_amount"] = JsonPrimitive(it) }
+        value.totalRemaining?.let { map["total_remaining"] = JsonPrimitive(it) }
+        value.monthlyPayment?.let { map["monthly_payment"] = JsonPrimitive(it) }
+        value.autoPay?.let { map["auto_pay"] = JsonPrimitive(it) }
+        if (value.nextDueDate != null) {
+            map["next_due_date"] = JsonPrimitive(value.nextDueDate)
+        } else if (value.clearNextDueDate) {
+            map["next_due_date"] = JsonNull
+        }
+        value.paymentFrequency?.let { map["payment_frequency"] = JsonPrimitive(it) }
+        value.interestRate?.let { map["interest_rate"] = JsonPrimitive(it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+
+    override fun deserialize(decoder: Decoder): UpdateDebtRequest {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: error("UpdateDebtRequestSerializer only supports JSON")
+        val obj = jsonDecoder.decodeJsonElement().jsonObject
+        return UpdateDebtRequest(
+            name = obj["name"]?.jsonPrimitive?.contentOrNull,
+            totalAmount = obj["total_amount"]?.jsonPrimitive?.doubleOrNull,
+            totalRemaining = obj["total_remaining"]?.jsonPrimitive?.doubleOrNull,
+            monthlyPayment = obj["monthly_payment"]?.jsonPrimitive?.doubleOrNull,
+            autoPay = obj["auto_pay"]?.jsonPrimitive?.booleanOrNull,
+            nextDueDate = obj["next_due_date"]?.jsonPrimitive?.contentOrNull,
+            paymentFrequency = obj["payment_frequency"]?.jsonPrimitive?.contentOrNull,
+            interestRate = obj["interest_rate"]?.jsonPrimitive?.doubleOrNull
+        )
+    }
+}
 
 // --- Savings Goals ---
 
@@ -302,6 +433,7 @@ data class SavingsGoalDto(
     val dueDate: String? = null,
     val registeredType: String? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val contributionRoom: Double? = null,
+    val roomYear: Int? = null,
     @Serializable(with = FlexibleDoubleSerializer::class) val contributedLast90Days: Double = 0.0
 )
 
@@ -312,7 +444,8 @@ data class CreateSavingsGoalRequest(
     @SerialName("current_amount") val currentAmount: Double,
     @SerialName("target_date") val targetDate: String? = null,
     val registeredType: String? = null,
-    val contributionRoom: Double? = null
+    val contributionRoom: Double? = null,
+    val roomYear: Int? = null
 )
 
 @Serializable
@@ -322,7 +455,8 @@ data class UpdateSavingsGoalRequest(
     @SerialName("current_amount") val currentAmount: Double? = null,
     @SerialName("target_date") val targetDate: String? = null,
     val registeredType: String? = null,
-    val contributionRoom: Double? = null
+    val contributionRoom: Double? = null,
+    val roomYear: Int? = null
 )
 
 // --- Rules, Budgets, Settings ---

@@ -832,23 +832,34 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
             TransactionEditorDialog(
                 existing = editingTx,
                 creditCards = uiState.snapshot.creditCards,
+                debts = uiState.snapshot.debts,
+                savingsGoals = uiState.snapshot.savingsGoals,
                 defaultRecurrence = defaultTxRecurrence,
                 onDismiss = { showTxDialog = false },
-                onSave = { id, name, amount, type, cat, date, acctId, acctName, acctType, isPaid, rec, notes, tags ->
+                onSave = { form ->
                     viewModel.saveTransaction(
-                        existingId = id,
-                        name = name,
-                        amount = amount,
-                        type = type,
-                        category = cat,
-                        date = date,
-                        accountId = acctId,
-                        accountName = acctName,
-                        accountType = acctType,
-                        isPaid = isPaid,
-                        recurrence = rec,
-                        notes = notes,
-                        tags = tags
+                        existingId = form.existingId,
+                        name = form.name,
+                        amount = form.amount,
+                        type = form.type,
+                        category = form.category,
+                        date = form.date,
+                        accountId = form.accountId,
+                        accountName = form.accountName,
+                        accountType = form.accountType,
+                        isPaid = form.isPaid,
+                        recurrence = form.recurrence,
+                        notes = form.notes,
+                        tags = form.tags,
+                        toAccountId = form.toAccountId,
+                        toAccountName = form.toAccountName,
+                        updateDestination = true,
+                        applyToBalance = form.applyToBalance,
+                        alreadyInCardBalance = form.alreadyInCardBalance,
+                        isTaxExclusive = form.isTaxExclusive,
+                        taxRate = form.taxRate,
+                        baseAmount = form.baseAmount,
+                        updateTax = true
                     )
                 }
             )

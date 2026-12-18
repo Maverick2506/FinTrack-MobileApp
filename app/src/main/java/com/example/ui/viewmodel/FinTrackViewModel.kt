@@ -1026,24 +1026,69 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         isPaid: Boolean,
         recurrence: Recurrence,
         notes: String,
-        tags: List<String>
+        tags: List<String>,
+        toAccountId: String? = null,
+        toAccountName: String? = null,
+        updateDestination: Boolean = false,
+        applyToBalance: Boolean? = null,
+        alreadyInCardBalance: Boolean = false,
+        isTaxExclusive: Boolean? = null,
+        taxRate: Double? = null,
+        baseAmount: Double? = null,
+        updateTax: Boolean = false
     ) {
         val isNew = existingId == null
-        val tx = Transaction(
-            id = existingId ?: UUID.randomUUID().toString(),
-            name = name.trim(),
-            amount = amount,
-            type = type,
-            category = if (type == TransactionType.INCOME) "Income" else category,
-            date = date,
-            accountId = accountId,
-            accountName = accountName,
-            accountType = accountType,
-            isPaid = isPaid,
-            recurrence = recurrence,
-            notes = notes.trim(),
-            tags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct()
-        )
+        val existing = existingId?.let { id ->
+            repository.snapshot.value.transactions.firstOrNull { it.id == id }
+        }
+        val cleanTags = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct()
+        val resolvedCategory = if (type == TransactionType.INCOME) "Income" else category
+        val tx = if (existing != null) {
+            existing.copy(
+                name = name.trim(),
+                amount = amount,
+                type = type,
+                category = resolvedCategory,
+                date = date,
+                accountId = accountId,
+                accountName = accountName,
+                accountType = accountType,
+                toAccountId = if (updateDestination) toAccountId else existing.toAccountId,
+                toAccountName = if (updateDestination) toAccountName else existing.toAccountName,
+                isPaid = isPaid,
+                recurrence = recurrence,
+                notes = notes.trim(),
+                tags = cleanTags,
+                isTaxExclusive = if (updateTax) isTaxExclusive else existing.isTaxExclusive,
+                taxRate = if (updateTax) taxRate else existing.taxRate,
+                baseAmount = if (updateTax) baseAmount else existing.baseAmount
+            )
+        } else {
+            Transaction(
+                id = existingId ?: UUID.randomUUID().toString(),
+                name = name.trim(),
+                amount = amount,
+                type = type,
+                category = resolvedCategory,
+                date = date,
+                accountId = accountId,
+                accountName = accountName,
+                accountType = accountType,
+                toAccountId = toAccountId,
+                toAccountName = toAccountName,
+                isPaid = isPaid,
+                recurrence = recurrence,
+                notes = notes.trim(),
+                tags = cleanTags,
+                isTaxExclusive = isTaxExclusive,
+                taxRate = taxRate,
+                baseAmount = baseAmount
+            )
+        }
+        val clearTargetAccount = existing != null && !existing.toAccountId.isNullOrBlank() && tx.toAccountId.isNullOrBlank()
+        val clearCreditCard = existing != null &&
+            existing.accountType == AccountType.CREDIT_CARD &&
+            tx.accountType != AccountType.CREDIT_CARD
         val budgetWarning = buildBudgetImpactWarning(tx, isNew = isNew)
         val autoSplits = computeAutoIncomeSplits(tx, isNew = isNew)
         val totalAuto = autoSplits.sumOf { it.second }
@@ -1056,13 +1101,23 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         runMutation(
             successMessage = message,
             localAction = {
-                repository.upsertTransaction(tx, isNew = isNew)
+                repository.upsertTransaction(
+                    tx = tx,
+                    isNew = isNew,
+                    applyBalanceEffect = !(isNew && alreadyInCardBalance)
+                )
                 if (autoSplits.isNotEmpty()) {
                     repository.contributeMultipleGoals(autoSplits, notePrefix = "Auto-allocate")
                 }
             },
             remoteAction = {
-                var result = backend.upsertTransaction(tx, isNew = isNew)
+                var result = backend.upsertTransaction(
+                    tx = tx,
+                    isNew = isNew,
+                    applyToBalance = if (isNew) applyToBalance else null,
+                    clearTargetAccount = clearTargetAccount,
+                    clearCreditCard = clearCreditCard
+                )
                 if (result.isSuccess && autoSplits.isNotEmpty()) {
                     for ((goalId, splitAmount) in autoSplits) {
                         val splitRes = backend.contributeToGoal(goalId, splitAmount)
@@ -1109,7 +1164,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 }
             },
             remoteAction = {
-                var result = backend.upsertTransaction(tx, isNew = true)
+                var result = backend.upsertTransaction(
+                    tx = tx,
+                    isNew = true,
+                    applyToBalance = draft.applyToBalance
+                )
                 if (result.isSuccess && autoSplits.isNotEmpty()) {
                     for ((goalId, splitAmount) in autoSplits) {
                         val splitRes = backend.contributeToGoal(goalId, splitAmount)
@@ -1586,7 +1645,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         monthlyPayment: Double,
         frequency: Recurrence,
         apr: Double?,
-        autoPay: Boolean
+        autoPay: Boolean,
+        nextDueDate: String? = null
     ) {
         val isNew = existingId == null
         val debt = Debt(
@@ -1598,6 +1658,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             paymentFrequency = frequency,
             interestRate = apr,
             autoPay = autoPay,
+            nextDueDate = if (autoPay) nextDueDate?.trim()?.takeIf { it.isNotEmpty() } else null,
             isActive = remaining > 0.0
         )
         runMutation(
@@ -1648,7 +1709,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         targetAmount: Double,
         targetDate: String?,
         registeredType: RegisteredAccountType?,
-        contributionRoom: Double?
+        contributionRoom: Double?,
+        roomYear: Int? = null
     ) {
         val isNew = existingId == null
         val prev = uiState.value.snapshot.savingsGoals.firstOrNull { it.id == existingId }
@@ -1660,6 +1722,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             targetDate = targetDate?.takeIf { it.isNotBlank() },
             registeredType = registeredType,
             contributionRoom = contributionRoom,
+            roomYear = if (registeredType != null) roomYear else null,
             contributedLast90Days = prev?.contributedLast90Days ?: 0.0
         )
         runMutation(

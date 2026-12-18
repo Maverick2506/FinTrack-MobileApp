@@ -18,7 +18,8 @@ data class QuickAddDraft(
     val accountType: AccountType,
     val date: String,
     val isPaid: Boolean,
-    val isValid: Boolean
+    val isValid: Boolean,
+    val applyToBalance: Boolean? = null
 )
 
 object QuickAddParser {
@@ -269,6 +270,11 @@ object QuickAddParser {
         }
 
         val isValid = amount != null && amount > 0.0 && finalName.isNotBlank()
+        val applyToBalance = if (
+            type == TransactionType.EXPENSE &&
+            accountType == AccountType.CREDIT_CARD &&
+            date.isBefore(today)
+        ) true else null
 
         return QuickAddDraft(
             type = type,
@@ -280,7 +286,8 @@ object QuickAddParser {
             accountType = accountType,
             date = date.toString(),
             isPaid = isPaid,
-            isValid = isValid
+            isValid = isValid,
+            applyToBalance = applyToBalance
         )
     }
 }

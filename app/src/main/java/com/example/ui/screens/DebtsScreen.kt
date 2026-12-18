@@ -68,6 +68,7 @@ import com.example.domain.PayoffStrategy
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
 import com.example.ui.components.CompactSummaryBar
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.DebtPayoffPlannerSection
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FinTrackProgressBar
@@ -96,6 +97,7 @@ import com.example.ui.components.CloseAccountKind
 import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
+import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -311,6 +313,13 @@ fun DebtsScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Zinc400
                                         )
+                                        if (!debt.nextDueDate.isNullOrBlank()) {
+                                            Text(
+                                                text = "Next payment: ${FormatUtils.formatShortDateWithYear(debt.nextDueDate)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Emerald400
+                                            )
+                                        }
                                     }
                                     Row {
                                         IconButton(onClick = {
@@ -546,8 +555,8 @@ fun DebtsScreen(
         DebtEditorDialog(
             existing = editingDebt,
             onDismiss = { showEditor = false },
-            onSave = { id, name, total, rem, pay, freq, apr, autoPay ->
-                viewModel.saveDebt(id, name, total, rem, pay, freq, apr, autoPay)
+            onSave = { id, name, total, rem, pay, freq, apr, autoPay, nextDueDate ->
+                viewModel.saveDebt(id, name, total, rem, pay, freq, apr, autoPay, nextDueDate)
             }
         )
     }
@@ -595,7 +604,7 @@ fun DebtsScreen(
 private fun DebtEditorDialog(
     existing: Debt?,
     onDismiss: () -> Unit,
-    onSave: (String?, String, Double, Double, Double, Recurrence, Double?, Boolean) -> Unit
+    onSave: (String?, String, Double, Double, Double, Recurrence, Double?, Boolean, String?) -> Unit
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var totalText by remember { mutableStateOf(existing?.totalAmount?.let { "%.2f".format(it) } ?: "") }
@@ -604,11 +613,13 @@ private fun DebtEditorDialog(
     var aprText by remember { mutableStateOf(existing?.interestRate?.let { "%.2f".format(it) } ?: "") }
     var frequency by remember { mutableStateOf(existing?.paymentFrequency ?: Recurrence.MONTHLY) }
     var autoPay by remember { mutableStateOf(existing?.autoPay ?: false) }
+    var nextDueDate by remember { mutableStateOf(existing?.nextDueDate ?: "") }
 
     val remVal = remText.toDoubleOrNull()
     val totalVal = totalText.toDoubleOrNull() ?: remVal
     val payVal = payText.toDoubleOrNull()
-    val canSave = name.isNotBlank() && remVal != null && remVal >= 0.0 && payVal != null && payVal > 0.0
+    val dueDateValid = !autoPay || runCatching { LocalDate.parse(nextDueDate.trim()) }.isSuccess
+    val canSave = name.isNotBlank() && remVal != null && remVal >= 0.0 && payVal != null && payVal > 0.0 && dueDateValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -683,6 +694,15 @@ private fun DebtEditorDialog(
                     Text("Auto-Pay enabled", style = MaterialTheme.typography.bodyMedium, color = Zinc100)
                     Switch(checked = autoPay, onCheckedChange = { autoPay = it })
                 }
+                if (autoPay) {
+                    DatePickerField(
+                        value = nextDueDate,
+                        onValueChange = { nextDueDate = it },
+                        label = "Next due date",
+                        inputTestTag = "debt_next_due_date_input",
+                        pickerButtonTestTag = "debt_next_due_date_picker_button"
+                    )
+                }
             }
         },
         confirmButton = {
@@ -697,7 +717,8 @@ private fun DebtEditorDialog(
                         payVal ?: 0.0,
                         frequency,
                         aprText.toDoubleOrNull(),
-                        autoPay
+                        autoPay,
+                        if (autoPay) nextDueDate.trim() else null
                     )
                     onDismiss()
                 }

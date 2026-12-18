@@ -77,7 +77,7 @@ object Categories {
             "Subscription" -> CategoryStyle(Icons.Outlined.Repeat, Violet300, VioletSurface)
             "Transportation" -> CategoryStyle(Icons.Outlined.DirectionsCar, Cyan300, CyanSurface)
             "Entertainment" -> CategoryStyle(Icons.Outlined.Movie, Fuchsia300, FuchsiaSurface)
-            "Debt" -> CategoryStyle(Icons.Outlined.AccountBalance, Rose400, RoseSurface)
+            "Debt", "Credit Card Payment" -> CategoryStyle(Icons.Outlined.AccountBalance, Rose400, RoseSurface)
             "Interest" -> CategoryStyle(Icons.Outlined.Percent, Orange300, OrangeSurface)
             "Adjustment" -> CategoryStyle(Icons.Outlined.Tune, Indigo300, IndigoSurface)
             "Savings Transfer" -> CategoryStyle(Icons.Outlined.Savings, Teal300, TealSurface)

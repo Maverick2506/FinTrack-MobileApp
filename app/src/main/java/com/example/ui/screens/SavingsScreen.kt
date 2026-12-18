@@ -309,8 +309,8 @@ fun SavingsScreen(
         SavingsGoalEditorDialog(
             existing = editingGoal,
             onDismiss = { showEditor = false },
-            onSave = { id, name, cur, target, date, reg, room ->
-                viewModel.saveSavingsGoal(id, name, cur, target, date, reg, room)
+            onSave = { id, name, cur, target, date, reg, room, roomYear ->
+                viewModel.saveSavingsGoal(id, name, cur, target, date, reg, room, roomYear)
             }
         )
     }
@@ -591,7 +591,11 @@ private fun SavingsGoalTrackerCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("${goal.registeredType.label} Room", style = MaterialTheme.typography.labelSmall, color = Zinc400)
+                    Text(
+                        text = "${goal.registeredType.label} Room${goal.roomYear?.let { " ($it)" } ?: ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Zinc400
+                    )
                     Text(
                         text = "Left: ${FormatUtils.formatCurrency(roomLeft, false)} of ${FormatUtils.formatCurrency(goal.contributionRoom, false)}",
                         style = MaterialTheme.typography.labelSmall,
@@ -659,14 +663,16 @@ private fun SavingsGoalTrackerCard(
 private fun SavingsGoalEditorDialog(
     existing: SavingsGoal?,
     onDismiss: () -> Unit,
-    onSave: (String?, String, Double, Double, String?, RegisteredAccountType?, Double?) -> Unit
+    onSave: (String?, String, Double, Double, String?, RegisteredAccountType?, Double?, Int?) -> Unit
 ) {
+    val defaultRoomYear = remember { FormatUtils.torontoToday().year }
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var currentText by remember { mutableStateOf(existing?.currentAmount?.let { "%.2f".format(it) } ?: "0") }
     var targetText by remember { mutableStateOf(existing?.targetAmount?.let { "%.2f".format(it) } ?: "") }
     var targetDate by remember { mutableStateOf(existing?.targetDate ?: "") }
     var regType by remember { mutableStateOf(existing?.registeredType) }
     var roomText by remember { mutableStateOf(existing?.contributionRoom?.let { "%.0f".format(it) } ?: "") }
+    var roomYearText by remember { mutableStateOf((existing?.roomYear ?: defaultRoomYear).toString()) }
 
     val curVal = currentText.toDoubleOrNull() ?: 0.0
     val targetVal = targetText.toDoubleOrNull()
@@ -741,6 +747,16 @@ private fun SavingsGoalEditorDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = roomYearText,
+                        onValueChange = { roomYearText = it },
+                        label = { Text("Room year") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("savings_room_year_input")
+                    )
                 }
             }
         },
@@ -755,7 +771,8 @@ private fun SavingsGoalEditorDialog(
                         targetVal ?: 0.0,
                         targetDate.trim().ifBlank { null },
                         regType,
-                        roomText.toDoubleOrNull()
+                        roomText.toDoubleOrNull(),
+                        if (regType != null) (roomYearText.toIntOrNull() ?: defaultRoomYear) else null
                     )
                     onDismiss()
                 }

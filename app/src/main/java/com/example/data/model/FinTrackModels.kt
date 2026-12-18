@@ -54,6 +54,9 @@ data class Transaction(
     val recurringGroupId: String? = null,
     val notes: String = "",
     val tags: List<String> = emptyList(),
+    val isTaxExclusive: Boolean? = null,
+    val taxRate: Double? = null,
+    val baseAmount: Double? = null,
     val deletedAt: Long? = null
 )
 
@@ -80,6 +83,7 @@ data class Debt(
     val paymentFrequency: Recurrence = Recurrence.MONTHLY,
     val interestRate: Double? = null,
     val autoPay: Boolean = false,
+    val nextDueDate: String? = null,
     val isActive: Boolean = true
 )
 
@@ -99,6 +103,7 @@ data class SavingsGoal(
     val targetDate: String? = null, // YYYY-MM-DD
     val registeredType: RegisteredAccountType? = null,
     val contributionRoom: Double? = null,
+    val roomYear: Int? = null,
     val contributedLast90Days: Double = 0.0
 )
 

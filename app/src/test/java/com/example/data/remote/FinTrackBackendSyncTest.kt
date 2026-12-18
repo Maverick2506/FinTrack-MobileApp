@@ -3,26 +3,34 @@ package com.example.data.remote
 import com.example.data.model.AccountType
 import com.example.data.model.CategoryBudget
 import com.example.data.model.CategoryRule
+import com.example.data.model.Debt
 import com.example.data.model.FinTrackSettings
 import com.example.data.model.FinTrackSnapshot
 import com.example.data.model.Recurrence
+import com.example.data.model.RegisteredAccountType
+import com.example.data.model.SavingsGoal
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
@@ -31,7 +39,12 @@ import java.io.IOException
 class FinTrackBackendSyncTest {
 
     private open class StubApiService : FinTrackApiService {
+        val createdExpenses = mutableListOf<CreateExpenseRequest>()
         val updatedExpenses = mutableListOf<Pair<String, UpdateExpenseRequest>>()
+        val createdDebts = mutableListOf<CreateDebtRequest>()
+        val updatedDebts = mutableListOf<Pair<String, UpdateDebtRequest>>()
+        val createdGoals = mutableListOf<CreateSavingsGoalRequest>()
+        val updatedGoals = mutableListOf<Pair<String, UpdateSavingsGoalRequest>>()
         val deletedExpenseIds = mutableListOf<String>()
         val bulkDeletedExpenseIds = mutableListOf<String>()
         val restoredExpenseIds = mutableListOf<String>()
@@ -102,7 +115,10 @@ class FinTrackBackendSyncTest {
                 )
             )
         override suspend fun getTrash(): List<LedgerRowDto> = emptyList()
-        override suspend fun createExpense(request: CreateExpenseRequest): JsonElement = JsonObject(emptyMap())
+        override suspend fun createExpense(request: CreateExpenseRequest): JsonElement {
+            createdExpenses.add(request)
+            return JsonObject(emptyMap())
+        }
         override suspend fun updateExpense(id: String, request: UpdateExpenseRequest): JsonElement {
             updatedExpenses.add(id to request)
             return JsonObject(emptyMap())
@@ -140,13 +156,25 @@ class FinTrackBackendSyncTest {
         override suspend fun deleteCreditCard(id: String): Response<Unit> = Response.success(Unit)
         override suspend fun payCreditCard(id: String, request: PaymentAmountRequest): CreditCardDto = error("unused")
         override suspend fun getDebts(): List<DebtDto> = emptyList()
-        override suspend fun createDebt(request: CreateDebtRequest): DebtDto = error("unused")
-        override suspend fun updateDebt(id: String, request: UpdateDebtRequest): DebtDto = error("unused")
+        override suspend fun createDebt(request: CreateDebtRequest): DebtDto {
+            createdDebts.add(request)
+            return DebtDto(id = "d-new", name = request.name, nextDueDate = request.nextDueDate)
+        }
+        override suspend fun updateDebt(id: String, request: UpdateDebtRequest): DebtDto {
+            updatedDebts.add(id to request)
+            return DebtDto(id = id, name = request.name ?: "", nextDueDate = request.nextDueDate)
+        }
         override suspend fun deleteDebt(id: String): Response<Unit> = Response.success(Unit)
         override suspend fun payDebt(id: String, request: PaymentAmountRequest): DebtDto = error("unused")
         override suspend fun getSavingsGoals(): List<SavingsGoalDto> = emptyList()
-        override suspend fun createSavingsGoal(request: CreateSavingsGoalRequest): SavingsGoalDto = error("unused")
-        override suspend fun updateSavingsGoal(id: String, request: UpdateSavingsGoalRequest): SavingsGoalDto = error("unused")
+        override suspend fun createSavingsGoal(request: CreateSavingsGoalRequest): SavingsGoalDto {
+            createdGoals.add(request)
+            return SavingsGoalDto(id = "g-new", name = request.name, roomYear = request.roomYear)
+        }
+        override suspend fun updateSavingsGoal(id: String, request: UpdateSavingsGoalRequest): SavingsGoalDto {
+            updatedGoals.add(id to request)
+            return SavingsGoalDto(id = id, name = request.name ?: "", roomYear = request.roomYear)
+        }
         override suspend fun deleteSavingsGoal(id: String): Response<Unit> = Response.success(Unit)
         override suspend fun contributeToSavingsGoal(id: String, request: PaymentAmountRequest): SavingsGoalDto = error("unused")
         override suspend fun reconcileAccount(id: String, request: ReconcileAccountRequest): JsonElement = JsonObject(emptyMap())
@@ -574,5 +602,169 @@ class FinTrackBackendSyncTest {
         assertEquals(2, impact.unpaidCount)
         assertEquals(245.50, impact.unpaidTotal, 0.001)
         assertEquals(listOf("Netflix", "Phone Bill"), impact.unpaidTitles)
+    }
+
+    @Test
+    fun formParityPayloads_sendTargetAccountApplyToBalanceTaxNextDueDateAndRoomYear() = runTest {
+        val wireJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+        val api = object : StubApiService() {
+            override suspend fun getLedger(from: String?, to: String?, search: String?): LedgerResponseDto =
+                LedgerResponseDto(
+                    rows = listOf(
+                        LedgerRowDto(
+                            id = "tax-1",
+                            name = "Hardware",
+                            amount = 113.0,
+                            date = "2026-12-10",
+                            type = "expense",
+                            category = "Shopping",
+                            isTaxExclusive = true,
+                            taxRate = 13.0,
+                            baseAmount = 100.0
+                        )
+                    )
+                )
+
+            override suspend fun getDebts(): List<DebtDto> = listOf(
+                DebtDto(
+                    id = "debt-1",
+                    name = "Car Loan",
+                    totalAmount = 10000.0,
+                    totalRemaining = 4000.0,
+                    monthlyPayment = 300.0,
+                    autoPay = true,
+                    nextDueDate = "2027-01-15"
+                )
+            )
+
+            override suspend fun getSavingsGoals(): List<SavingsGoalDto> = listOf(
+                SavingsGoalDto(
+                    id = "goal-1",
+                    name = "TFSA",
+                    currentAmount = 2000.0,
+                    goalAmount = 7000.0,
+                    registeredType = "TFSA",
+                    contributionRoom = 7000.0,
+                    roomYear = 2026
+                )
+            )
+        }
+        val sync = newSync(api)
+
+        // 1. Pay towards debt (create) -> targetAccountId set, creditCardId null
+        val debtPayment = Transaction(
+            id = "tx-dp",
+            name = "Payment for Car Loan",
+            amount = 150.0,
+            type = TransactionType.TRANSFER,
+            category = "Debt",
+            date = "2026-12-18",
+            accountId = "checking",
+            accountName = "Primary Checking",
+            accountType = AccountType.CHECKING,
+            toAccountId = "debt-1",
+            toAccountName = "Car Loan"
+        )
+        sync.upsertTransaction(debtPayment, isNew = true).getOrThrow()
+        val createdPay = api.createdExpenses.last()
+        assertEquals("debt-1", createdPay.targetAccountId)
+        assertNull(createdPay.creditCardId)
+        assertEquals("Debt", createdPay.category)
+
+        // 2. Unlink to General debt expense on edit -> explicit "targetAccountId": null in JSON
+        val unlinked = debtPayment.copy(type = TransactionType.EXPENSE, toAccountId = null, toAccountName = null)
+        sync.upsertTransaction(unlinked, isNew = false, clearTargetAccount = true).getOrThrow()
+        val unlinkReq = api.updatedExpenses.last().second
+        assertNull(unlinkReq.targetAccountId)
+        val unlinkJson = wireJson.parseToJsonElement(wireJson.encodeToString(unlinkReq)).jsonObject
+        assertEquals(JsonNull, unlinkJson["targetAccountId"])
+
+        // 3. Past-dated card charge: applyToBalance = true when switch off, omitted when on
+        val cardCharge = Transaction(
+            id = "tx-cc-1",
+            name = "Coffee",
+            amount = 6.50,
+            type = TransactionType.EXPENSE,
+            category = "Food & Drink",
+            date = "2026-12-01",
+            accountId = "card-1",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD
+        )
+        sync.upsertTransaction(cardCharge, isNew = true, applyToBalance = true).getOrThrow()
+        val ccOffJson = wireJson.parseToJsonElement(wireJson.encodeToString(api.createdExpenses.last())).jsonObject
+        assertEquals(JsonPrimitive(true), ccOffJson["applyToBalance"])
+
+        sync.upsertTransaction(cardCharge, isNew = true, applyToBalance = null).getOrThrow()
+        val ccOnJson = wireJson.parseToJsonElement(wireJson.encodeToString(api.createdExpenses.last())).jsonObject
+        assertFalse(ccOnJson.containsKey("applyToBalance"))
+
+        // 4. Tax exclusive expense sends baseAmount as amount, plus isTaxExclusive & taxRate
+        val taxed = Transaction(
+            id = "tx-tax",
+            name = "Desk",
+            amount = 113.0,
+            type = TransactionType.EXPENSE,
+            category = "Shopping",
+            date = "2026-12-18",
+            isTaxExclusive = true,
+            taxRate = 13.0,
+            baseAmount = 100.0
+        )
+        sync.upsertTransaction(taxed, isNew = true).getOrThrow()
+        val taxCreate = api.createdExpenses.last()
+        assertEquals(true, taxCreate.isTaxExclusive)
+        assertEquals(13.0, taxCreate.taxRate!!, 0.001)
+        assertEquals(100.0, taxCreate.baseAmount!!, 0.001)
+        assertEquals(100.0, taxCreate.amount, 0.001)
+
+        // 5. Debt next_due_date sent when autoPay on, explicit null when off
+        val debtOn = Debt(
+            id = "debt-1",
+            name = "Car Loan",
+            totalAmount = 10000.0,
+            totalRemaining = 4000.0,
+            monthlyPayment = 300.0,
+            autoPay = true,
+            nextDueDate = "2027-01-15"
+        )
+        sync.upsertDebt(debtOn, isNew = true).getOrThrow()
+        assertEquals("2027-01-15", api.createdDebts.last().nextDueDate)
+
+        sync.upsertDebt(debtOn.copy(autoPay = false, nextDueDate = null), isNew = false).getOrThrow()
+        val debtOffReq = api.updatedDebts.last().second
+        assertNull(debtOffReq.nextDueDate)
+        val debtOffJson = wireJson.parseToJsonElement(wireJson.encodeToString(debtOffReq)).jsonObject
+        assertEquals(JsonNull, debtOffJson["next_due_date"])
+
+        // 6. Savings goal roomYear sent on create/update
+        val tfsa = SavingsGoal(
+            id = "goal-1",
+            name = "TFSA",
+            currentAmount = 2000.0,
+            targetAmount = 7000.0,
+            registeredType = RegisteredAccountType.TFSA,
+            contributionRoom = 7000.0,
+            roomYear = 2026
+        )
+        sync.upsertSavingsGoal(tfsa, isNew = true).getOrThrow()
+        assertEquals(2026, api.createdGoals.last().roomYear)
+        sync.upsertSavingsGoal(tfsa.copy(registeredType = null, roomYear = 2026), isNew = false).getOrThrow()
+        assertNull(api.updatedGoals.last().second.roomYear)
+
+        // 7. Reading back from fetchFullSnapshot preserves tax fields, nextDueDate, and roomYear
+        val snap = sync.fetchFullSnapshot(FinTrackSnapshot()).getOrThrow()
+        val loadedTx = snap.transactions.first { it.id == "tax-1" }
+        assertEquals(true, loadedTx.isTaxExclusive)
+        assertEquals(13.0, loadedTx.taxRate!!, 0.001)
+        assertEquals(100.0, loadedTx.baseAmount!!, 0.001)
+        assertEquals("2027-01-15", snap.debts.first { it.id == "debt-1" }.nextDueDate)
+        assertEquals(2026, snap.savingsGoals.first { it.id == "goal-1" }.roomYear)
     }
 }
