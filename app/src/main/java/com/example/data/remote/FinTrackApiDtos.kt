@@ -96,8 +96,25 @@ data class SignOutAllResponse(
 @Serializable
 data class ApiErrorResponse(
     val error: String? = null,
-    val message: String? = null
-)
+    val message: String? = null,
+    val details: List<JsonElement>? = null
+) {
+    fun firstDetailMessage(): String? {
+        val first = details?.firstOrNull() ?: return null
+        return when (first) {
+            is JsonObject -> (first["message"] as? JsonPrimitive)
+                ?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+            is JsonPrimitive -> first.contentOrNull?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }
+
+    fun bestMessage(): String? =
+        firstDetailMessage()
+            ?: error?.takeIf { it.isNotBlank() }
+            ?: message?.takeIf { it.isNotBlank() }
+}
 
 // --- Dashboard & Checking ---
 
