@@ -93,8 +93,7 @@ class FinTrackBackendSync internal constructor(
             val parsed = rawBody?.let {
                 runCatching { errorJson.decodeFromString<ApiErrorResponse>(it) }.getOrNull()
             }
-            val serverMsg = parsed?.error?.takeIf { it.isNotBlank() }
-                ?: parsed?.message?.takeIf { it.isNotBlank() }
+            val serverMsg = parsed?.bestMessage()
             if (serverMsg != null) return serverMsg
         }
         return throwable.localizedMessage.orEmpty()

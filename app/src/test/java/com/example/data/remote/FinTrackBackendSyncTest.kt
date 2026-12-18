@@ -1101,4 +1101,31 @@ class FinTrackBackendSyncTest {
         assertEquals("pos purchase", FinTrackParityParsers.suggestRuleMatch("POS PURCHASE 1234"))
         assertEquals("tim's coffee", FinTrackParityParsers.suggestRuleMatch("TIM'S COFFEE"))
     }
+
+    @Test
+    fun formatError_prefersFirstDetailMessageOverGenericError() {
+        val sync = newSync(StubApiService())
+
+        fun httpErr(body: String): retrofit2.HttpException = retrofit2.HttpException(
+            Response.error<JsonElement>(
+                400,
+                body.toResponseBody("application/json".toMediaType())
+            )
+        )
+
+        val withDetailsObj = httpErr(
+            """{"error":"Validation failed","details":[{"field":"amount","message":"Amount must be greater than 0"},{"field":"name","message":"Name required"}]}"""
+        )
+        assertEquals("Amount must be greater than 0", sync.formatError(withDetailsObj))
+
+        val withEmptyDetails = httpErr(
+            """{"error":"Validation failed","details":[]}"""
+        )
+        assertEquals("Validation failed", sync.formatError(withEmptyDetails))
+
+        val withoutDetails = httpErr(
+            """{"error":"Category is invalid"}"""
+        )
+        assertEquals("Category is invalid", sync.formatError(withoutDetails))
+    }
 }

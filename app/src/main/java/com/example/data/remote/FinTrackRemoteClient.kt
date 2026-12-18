@@ -92,8 +92,7 @@ class FinTrackRemoteClient(
                 val parsed = rawBody?.let {
                     runCatching { json.decodeFromString<ApiErrorResponse>(it) }.getOrNull()
                 }
-                val serverMsg = parsed?.error?.takeIf { it.isNotBlank() }
-                    ?: parsed?.message?.takeIf { it.isNotBlank() }
+                val serverMsg = parsed?.bestMessage()
                 serverMsg ?: when (throwable.code()) {
                     401 -> "Session expired or invalid password. Please sign in again."
                     403 -> "Access denied by server."
