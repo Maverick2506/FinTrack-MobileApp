@@ -9,10 +9,18 @@ import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.round
 
+data class ForecastDayItem(
+    val title: String,
+    val amount: Double,
+    val type: String? = null,
+    val estimated: Boolean = false
+)
+
 data class ForecastDayPoint(
     val date: String,
     val balance: Double,
-    val delta: Double
+    val delta: Double,
+    val items: List<ForecastDayItem> = emptyList()
 )
 
 data class CashForecast(
@@ -23,7 +31,12 @@ data class CashForecast(
     val isLow: Boolean,
     val nextPayday: String?,
     val nextPayAmount: Double?,
-    val days: List<ForecastDayPoint>
+    val days: List<ForecastDayPoint>,
+    val incomeSource: String? = null,
+    val planningAmount: Double? = null,
+    val expectedPayActive: Boolean? = null,
+    val isServerForecast: Boolean = false,
+    val isLocalFallbackWhileSignedIn: Boolean = false
 )
 
 object ForecastEngine {
@@ -39,8 +52,9 @@ object ForecastEngine {
         val activeTx = transactions.filter { it.deletedAt == null }
         val endDate = today.plusDays(horizonDays.toLong())
 
-        // Map day -> net cash delta affecting Checking
+        // Map day -> net cash delta & items affecting Checking
         val deltas = mutableMapOf<LocalDate, Double>()
+        val dayItems = mutableMapOf<LocalDate, MutableList<ForecastDayItem>>()
         var nextPayday: LocalDate? = null
         var nextPayAmount: Double? = null
 
@@ -54,7 +68,18 @@ object ForecastEngine {
             when (tx.type) {
                 TransactionType.INCOME -> {
                     deltas[effectiveDate] = (deltas[effectiveDate] ?: 0.0) + tx.amount
-                    if (nextPayday == null || effectiveDate.isBefore(nextPayday)) {
+                    dayItems.getOrPut(effectiveDate) { mutableListOf() }.add(
+                        ForecastDayItem(
+                            title = tx.name.ifBlank { "Income" },
+                            amount = tx.amount,
+                            type = "income",
+                            estimated = false
+                        )
+                    )
+                    // Match server rule: nextPayday must be strictly AFTER today (> today)
+                    if (effectiveDate.isAfter(today) &&
+                        (nextPayday == null || effectiveDate.isBefore(nextPayday))
+                    ) {
                         nextPayday = effectiveDate
                         nextPayAmount = tx.amount
                     }
@@ -62,31 +87,55 @@ object ForecastEngine {
                 TransactionType.EXPENSE -> {
                     if (tx.accountType == AccountType.CHECKING) {
                         deltas[effectiveDate] = (deltas[effectiveDate] ?: 0.0) - tx.amount
+                        dayItems.getOrPut(effectiveDate) { mutableListOf() }.add(
+                            ForecastDayItem(
+                                title = tx.name.ifBlank { tx.category },
+                                amount = -tx.amount,
+                                type = "expense",
+                                estimated = false
+                            )
+                        )
                     }
                 }
                 TransactionType.TRANSFER -> {
                     if (tx.accountType == AccountType.CHECKING) {
                         deltas[effectiveDate] = (deltas[effectiveDate] ?: 0.0) - tx.amount
+                        dayItems.getOrPut(effectiveDate) { mutableListOf() }.add(
+                            ForecastDayItem(
+                                title = tx.name.ifBlank { "Transfer" },
+                                amount = -tx.amount,
+                                type = "transfer",
+                                estimated = false
+                            )
+                        )
                     }
                 }
             }
         }
 
-        // 2. Project configured Expected Pay across the 60-day horizon
+        // 2. Project configured Expected Pay across the horizon (strictly after today)
         val payAmt = settings.expectedPayAmount
         val payStart = FormatUtils.parseDateOrNull(settings.expectedPayNextDate)
         if (payAmt != null && payAmt > 0.0 && payStart != null) {
             var cursor: LocalDate = payStart
-            while (cursor.isBefore(today)) {
+            while (!cursor.isAfter(today)) {
                 cursor = advanceRecurrence(cursor, settings.expectedPayCadence)
             }
-            if (nextPayday == null || cursor.isBefore(nextPayday)) {
+            if (!cursor.isAfter(endDate) && (nextPayday == null || cursor.isBefore(nextPayday))) {
                 nextPayday = cursor
                 nextPayAmount = payAmt
             }
             var guard = 0
             while (!cursor.isAfter(endDate) && guard < 20) {
                 deltas[cursor] = (deltas[cursor] ?: 0.0) + payAmt
+                dayItems.getOrPut(cursor) { mutableListOf() }.add(
+                    ForecastDayItem(
+                        title = "Expected Pay",
+                        amount = payAmt,
+                        type = "expected_pay",
+                        estimated = true
+                    )
+                )
                 cursor = advanceRecurrence(cursor, settings.expectedPayCadence)
                 guard++
             }
@@ -103,7 +152,14 @@ object ForecastEngine {
             val d = today.plusDays(i.toLong())
             val delta = roundCents(deltas[d] ?: 0.0)
             running = roundCents(running + delta)
-            points.add(ForecastDayPoint(date = d.toString(), balance = running, delta = delta))
+            points.add(
+                ForecastDayPoint(
+                    date = d.toString(),
+                    balance = running,
+                    delta = delta,
+                    items = dayItems[d].orEmpty()
+                )
+            )
             if (running < lowestBalance) {
                 lowestBalance = running
                 lowestDate = d

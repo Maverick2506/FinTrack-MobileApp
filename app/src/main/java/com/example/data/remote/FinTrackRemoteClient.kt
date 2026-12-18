@@ -39,7 +39,9 @@ class FinTrackRemoteClient(
             val isLoginRequest = original.url.encodedPath.endsWith("/auth/login")
             val sentToken = if (!isLoginRequest) authStore.getToken()?.takeIf { it.isNotBlank() } else null
             val reqBuilder = original.newBuilder()
-                .header("Accept", "application/json")
+            if (original.header("Accept") == null) {
+                reqBuilder.header("Accept", "application/json")
+            }
             if (sentToken != null) {
                 reqBuilder.header("Authorization", "Bearer $sentToken")
             }

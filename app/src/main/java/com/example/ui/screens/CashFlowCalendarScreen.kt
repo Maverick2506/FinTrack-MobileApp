@@ -87,7 +87,12 @@ fun CashFlowCalendarScreen(
         CashFlowCalendarEngine.buildPaychequePlan(uiState.snapshot, today)
     }
 
+    val forecast = uiState.forecast
+    val forecastDaysByDate = remember(forecast.days) {
+        forecast.days.associateBy { it.date }
+    }
     val selectedDaySummary = calendarData.daysByDate[selectedDate.toString()]
+    val selectedForecastDay = forecastDaysByDate[selectedDate.toString()]
 
     fun changeMonth(nextMonth: YearMonth) {
         viewedMonth = nextMonth
@@ -158,31 +163,46 @@ fun CashFlowCalendarScreen(
         }
 
         if (activeTab == CashFlowTab.CALENDAR) {
-            // Month KPI Summary
+            // Forecast KPI Summary (Server Safe to Spend, Lowest Point, Next Payday)
             item {
                 StaggeredEntryContainer(index = 0) {
-                    CompactSummaryBar(
-                        items = listOf(
-                            SummaryMetric(
-                                label = "Scheduled In",
-                                value = "+${FormatUtils.formatCurrency(calendarData.totalIncome, false)}",
-                                valueColor = Emerald400,
-                                subtitle = "${calendarData.paydayCount} payday${if (calendarData.paydayCount == 1) "" else "s"}"
-                            ),
-                            SummaryMetric(
-                                label = "Expenses",
-                                value = "-${FormatUtils.formatCurrency(calendarData.totalExpenses, false)}",
-                                valueColor = Rose400,
-                                subtitle = "Net ${FormatUtils.formatSignedCurrency(calendarData.projectedNet, false)}"
-                            ),
-                            SummaryMetric(
-                                label = "Bills Due",
-                                value = FormatUtils.formatCurrency(calendarData.unpaidBillsTotal, false),
-                                valueColor = if (calendarData.unpaidBillsCount > 0) Amber400 else Zinc400,
-                                subtitle = "${calendarData.unpaidBillsCount} scheduled"
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CompactSummaryBar(
+                            items = listOf(
+                                SummaryMetric(
+                                    label = "Safe to Spend",
+                                    value = FormatUtils.formatCurrency(forecast.safeToSpend, false),
+                                    valueColor = if (forecast.isLow) Rose400 else Emerald400,
+                                    subtitle = "Buffer ${FormatUtils.formatCurrency(forecast.buffer, false)}"
+                                ),
+                                SummaryMetric(
+                                    label = "Lowest Point",
+                                    value = FormatUtils.formatCurrency(forecast.lowestBalance, false),
+                                    valueColor = if (forecast.isLow) Rose400 else Zinc100,
+                                    subtitle = FormatUtils.formatShortDate(forecast.lowestDate)
+                                ),
+                                SummaryMetric(
+                                    label = "Next Payday",
+                                    value = forecast.nextPayday?.let { FormatUtils.formatShortDate(it) } ?: "None",
+                                    valueColor = Emerald400,
+                                    subtitle = (forecast.planningAmount ?: forecast.nextPayAmount)
+                                        ?.takeIf { it > 0.0 }
+                                        ?.let { FormatUtils.formatCurrency(it, false) }
+                                        ?: "${calendarData.unpaidBillsCount} bills due"
+                                )
                             )
                         )
-                    )
+                        if (forecast.isLocalFallbackWhileSignedIn) {
+                            Text(
+                                text = "Estimated on this phone",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amber400,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("calendar_forecast_fallback_note")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -199,17 +219,19 @@ fun CashFlowCalendarScreen(
                         onJumpToday = {
                             viewedMonth = YearMonth.from(today)
                             selectedDate = today
-                        }
+                        },
+                        forecastDaysByDate = forecastDaysByDate
                     )
                 }
             }
 
-            // Selected Day Agenda
+            // Selected Day Agenda + Forecast Day Items
             item {
                 StaggeredEntryContainer(index = 2) {
                     SelectedDayAgendaCard(
                         selectedDate = selectedDate,
                         daySummary = selectedDaySummary,
+                        forecastDay = selectedForecastDay,
                         onAddTransaction = { onOpenAddTransaction(null) },
                         onEditTransaction = { onOpenAddTransaction(it) },
                         onMarkPaid = { viewModel.markTransactionPaid(it) }

@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.data.remote.AiUsageStatus
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.GlassPanel
 import com.example.ui.theme.Emerald400
@@ -58,6 +59,7 @@ import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldSurface
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassBorderStrong
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.RoseBorder
 import com.example.ui.theme.RoseSurface
@@ -76,6 +78,8 @@ import com.example.ui.viewmodel.BackendConnectionState
 fun AskFinTrackScreen(
     connectionState: BackendConnectionState,
     advisorState: AdvisorUiState,
+    aiUsage: AiUsageStatus? = null,
+    onRefreshAiUsage: () -> Unit = {},
     onSendMessage: (String) -> Unit,
     onClearChat: () -> Unit,
     onOpenLogin: () -> Unit
@@ -97,6 +101,10 @@ fun AskFinTrackScreen(
             )
         }
         return
+    }
+
+    LaunchedEffect(connectionState.authMode) {
+        onRefreshAiUsage()
     }
 
     var draft by rememberSaveable { mutableStateOf("") }
@@ -128,21 +136,32 @@ fun AskFinTrackScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    Icons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    tint = Emerald400,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Powered by Fintrack-backend AI",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Zinc400
-                )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = Emerald400,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Powered by Fintrack-backend AI",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Zinc400
+                    )
+                }
+                if (aiUsage != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "AI usage today: ${aiUsage.formattedShort()}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        color = Emerald400,
+                        modifier = Modifier.testTag("advisor_ai_usage_badge")
+                    )
+                }
             }
             if (advisorState.messages.isNotEmpty()) {
                 TextButton(

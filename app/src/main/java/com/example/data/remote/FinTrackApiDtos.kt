@@ -446,3 +446,63 @@ data class FinancialAdviceResponse(
     val advice: String? = null,
     val cached: Boolean = false
 )
+
+// --- Part 1: Server Safe to Spend & Forecast ---
+
+@Serializable
+data class ServerForecastLowestPointDto(
+    val date: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val balance: Double? = null
+)
+
+@Serializable
+data class ServerForecastItemDto(
+    val title: String? = null,
+    val name: String? = null,
+    @Serializable(with = FlexibleDoubleSerializer::class) val amount: Double = 0.0,
+    val type: String? = null,
+    val estimated: Boolean? = null
+)
+
+@Serializable
+data class ServerForecastDayDto(
+    val date: String? = null,
+    @Serializable(with = FlexibleDoubleSerializer::class) val balance: Double = 0.0,
+    val items: List<ServerForecastItemDto>? = null
+)
+
+@Serializable
+data class ServerForecastResponseDto(
+    val today: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val startBalance: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val buffer: Double? = null,
+    val nextPayday: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val safeToSpend: Double? = null,
+    val lowestPoint: ServerForecastLowestPointDto? = null,
+    val days: List<ServerForecastDayDto>? = null,
+    val incomeSource: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val planningAmount: Double? = null,
+    val expectedPayActive: Boolean? = null
+)
+
+// --- Part 2: End Recurring Series & Bulk Delete ---
+
+@Serializable
+data class BulkDeleteExpensesRequest(
+    val ids: List<String>
+)
+
+// --- Part 3: Account Close Flow ---
+
+@Serializable
+data class AdjustToZeroRequest(
+    val reason: String
+)
+
+// --- Part 7: Settings Parity ---
+
+@Serializable
+data class ForecastEstimateIncomeDto(
+    val enabled: Boolean = true
+)
+
