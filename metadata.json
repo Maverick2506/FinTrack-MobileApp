@@ -1,0 +1,6 @@
+{
+  "name": "FinTrack",
+  "description": "Personal finance manager for cash-flow forecasting, transaction ledger, debts, savings goals, credit cards, analytics, and recurring subscriptions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

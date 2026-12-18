@@ -1,0 +1,834 @@
+package com.example.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CreditCard
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.data.model.Recurrence
+import com.example.data.model.Transaction
+import com.example.security.BiometricAuthManager
+import com.example.security.BiometricAvailability
+import com.example.ui.components.MoreMenuSheetContent
+import com.example.ui.components.MoreTileEntry
+import com.example.ui.components.TransactionEditorDialog
+import com.example.ui.screens.AskFinTrackScreen
+import com.example.ui.screens.BiometricLockScreen
+import com.example.ui.screens.CashFlowCalendarScreen
+import com.example.ui.screens.CreditCardsScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DebtsScreen
+import com.example.ui.screens.LedgerScreen
+import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.NetWorthScreen
+import com.example.ui.screens.QuickAddScreen
+import com.example.ui.screens.ReceiptScannerScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.RulesScreen
+import com.example.ui.screens.SavingsScreen
+import com.example.ui.screens.SubscriptionsScreen
+import com.example.ui.screens.TrashScreen
+import com.example.ui.theme.Amber400
+import com.example.ui.theme.Emerald400
+import com.example.ui.theme.EmeraldBorder
+import com.example.ui.theme.EmeraldSurface
+import com.example.ui.theme.FinTrackTheme
+import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.IsLightTheme
+import com.example.ui.theme.Rose400
+import com.example.ui.theme.Sky400
+import com.example.ui.theme.Violet400
+import com.example.ui.theme.Zinc100
+import com.example.ui.theme.Zinc300
+import com.example.ui.theme.Zinc400
+import com.example.ui.theme.Zinc500
+import com.example.ui.theme.Zinc800
+import com.example.ui.theme.Zinc850
+import com.example.ui.theme.Zinc900
+import com.example.ui.theme.Zinc950
+import com.example.ui.viewmodel.AuthMode
+import com.example.ui.viewmodel.FinTrackViewModel
+import kotlinx.serialization.Serializable
+
+@Serializable data object OverviewRoute
+@Serializable data object LedgerRoute
+@Serializable data object AnalyticsRoute
+@Serializable data object DebtsRoute
+@Serializable data object QuickAddRoute
+@Serializable data object SavingsRoute
+@Serializable data object CreditCardsRoute
+@Serializable data object SubscriptionsRoute
+@Serializable data object RulesRoute
+@Serializable data object TrashRoute
+@Serializable data object AdvisorRoute
+@Serializable data object ReceiptScannerRoute
+@Serializable data object NetWorthRoute
+@Serializable data object CalendarRoute
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val advisorState by viewModel.advisorState.collectAsStateWithLifecycle()
+    val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val fragmentActivity = remember(context) { context.findFragmentActivity() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Track background/resume lifecycle for automatic re-locking and enrollment re-checks
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun openDeviceSecuritySettings() {
+        val enrollIntent = BiometricAuthManager.buildEnrollIntent()
+        runCatching { context.startActivity(enrollIntent) }
+            .onFailure {
+                runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+            }
+    }
+
+    fun launchUnlockPrompt() {
+        val activity = fragmentActivity
+        if (activity == null) {
+            viewModel.onBiometricAuthError("Unable to open biometric prompt from this host window.")
+            return
+        }
+        BiometricAuthManager.authenticate(
+            activity = activity,
+            title = "Unlock FinTrack",
+            subtitle = "Use your fingerprint, face unlock, or device passcode",
+            onSuccess = { viewModel.onBiometricUnlockSuccess() },
+            onError = { message, _ -> viewModel.onBiometricAuthError(message) }
+        )
+    }
+
+    FinTrackTheme(preset = uiState.snapshot.settings.appTheme) {
+        // Startup & resume biometric lock gate — hides all financial data & credentials while locked
+        if (biometricLockState.isLocked) {
+            BiometricLockScreen(
+                lockState = biometricLockState,
+                onTriggerBiometricPrompt = { launchUnlockPrompt() },
+                onOpenDeviceSecuritySettings = { openDeviceSecuritySettings() },
+                onContinueUnenrolled = { viewModel.continueWithoutEnrolledBiometrics() }
+            )
+            return@FinTrackTheme
+        }
+
+        if (connectionState.authMode == AuthMode.NEEDS_LOGIN) {
+            LoginScreen(
+                connectionState = connectionState,
+                onSignIn = { pwd, url -> viewModel.signIn(pwd, url) },
+                onTestConnection = { url -> viewModel.testServerConnection(url) },
+                onResetServerUrl = { viewModel.resetServerUrl() },
+                onContinueOffline = { viewModel.continueOffline() }
+            )
+            return@FinTrackTheme
+        }
+
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentDest = backStackEntry?.destination
+        val snackbarHostState = remember { SnackbarHostState() }
+
+        var showMoreSheet by remember { mutableStateOf(false) }
+        var openMoreToSettings by remember { mutableStateOf(false) }
+        var showTxDialog by remember { mutableStateOf(false) }
+    var editingTx by remember { mutableStateOf<Transaction?>(null) }
+    var defaultTxRecurrence by remember { mutableStateOf(Recurrence.NONE) }
+    var openAnalyticsBudgetsTab by remember { mutableStateOf(false) }
+    var openAnalyticsSpendingTab by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onNotificationPermissionResult(granted)
+    }
+
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.onNotificationPermissionResult(true)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.notices.collect { notice ->
+            val result = snackbarHostState.showSnackbar(
+                message = notice.message,
+                actionLabel = if (notice.undoTransactionId != null) "Undo" else null,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed && notice.undoTransactionId != null) {
+                viewModel.restoreTransaction(notice.undoTransactionId)
+            }
+        }
+    }
+
+    fun navigateTopLevel(route: Any) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    fun navigateSecondary(route: Any) {
+        showMoreSheet = false
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
+    val isOverview = currentDest?.hasRoute(OverviewRoute::class) == true
+    val isLedger = currentDest?.hasRoute(LedgerRoute::class) == true
+    val isAnalytics = currentDest?.hasRoute(AnalyticsRoute::class) == true
+    val isDebts = currentDest?.hasRoute(DebtsRoute::class) == true
+    val isTopLevel = isOverview || isLedger || isAnalytics || isDebts
+
+    val secondaryTitle = when {
+        currentDest?.hasRoute(QuickAddRoute::class) == true -> "Quick Add"
+        currentDest?.hasRoute(SavingsRoute::class) == true -> "Savings Goals"
+        currentDest?.hasRoute(CreditCardsRoute::class) == true -> "Credit Cards"
+        currentDest?.hasRoute(SubscriptionsRoute::class) == true -> "Subscriptions"
+        currentDest?.hasRoute(RulesRoute::class) == true -> "Rules"
+        currentDest?.hasRoute(TrashRoute::class) == true -> "Trash"
+        currentDest?.hasRoute(AdvisorRoute::class) == true -> "Ask FinTrack"
+        currentDest?.hasRoute(ReceiptScannerRoute::class) == true -> "Scan Receipt"
+        currentDest?.hasRoute(NetWorthRoute::class) == true -> "Net Worth"
+        currentDest?.hasRoute(CalendarRoute::class) == true -> "Cash-Flow Calendar"
+        else -> null
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Zinc950)) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Zinc950,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Zinc950,
+                            titleContentColor = Zinc100
+                        ),
+                        navigationIcon = {
+                            if (!isTopLevel) {
+                                IconButton(
+                                    onClick = { navController.popBackStack() },
+                                    modifier = Modifier.testTag("top_bar_back_button")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = "Navigate back",
+                                        tint = Zinc100
+                                    )
+                                }
+                            }
+                        },
+                        title = {
+                            if (secondaryTitle != null) {
+                                Text(
+                                    text = secondaryTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Zinc100
+                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(Zinc100),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "F",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Zinc950
+                                        )
+                                    }
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(
+                                        text = "FinTrack",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Zinc100
+                                    )
+                                }
+                            }
+                        },
+                        actions = {
+                            if (currentDest?.hasRoute(QuickAddRoute::class) != true) {
+                                IconButton(
+                                    onClick = { navigateSecondary(QuickAddRoute) },
+                                    modifier = Modifier.testTag("header_quick_add_button")
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Bolt,
+                                        contentDescription = "Quick Add",
+                                        tint = Emerald400
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    if (!isTopLevel) {
+                        HorizontalDivider(color = GlassBorder)
+                    }
+                }
+            },
+            bottomBar = {
+                if (!useRail) {
+                    Column {
+                        HorizontalDivider(color = GlassBorder)
+                        NavigationBar(
+                            containerColor = if (IsLightTheme) Zinc900 else Zinc950,
+                            contentColor = Zinc100,
+                            tonalElevation = 0.dp
+                        ) {
+                            val navColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Zinc100,
+                                selectedTextColor = Zinc100,
+                                indicatorColor = if (IsLightTheme) Zinc850 else Zinc800,
+                                unselectedIconColor = Zinc500,
+                                unselectedTextColor = Zinc500
+                            )
+                            NavigationBarItem(
+                                selected = isOverview,
+                                onClick = { navigateTopLevel(OverviewRoute) },
+                                icon = {
+                                    Icon(
+                                        if (isOverview) Icons.Filled.Dashboard else Icons.Outlined.Dashboard,
+                                        contentDescription = "Overview"
+                                    )
+                                },
+                                label = { Text("Overview") },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_overview")
+                            )
+                            NavigationBarItem(
+                                selected = isLedger,
+                                onClick = { navigateTopLevel(LedgerRoute) },
+                                icon = {
+                                    Icon(
+                                        if (isLedger) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong,
+                                        contentDescription = "Ledger"
+                                    )
+                                },
+                                label = { Text("Ledger") },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_ledger")
+                            )
+                            NavigationBarItem(
+                                selected = isAnalytics,
+                                onClick = { navigateTopLevel(AnalyticsRoute) },
+                                icon = {
+                                    Icon(
+                                        if (isAnalytics) Icons.Filled.BarChart else Icons.Outlined.BarChart,
+                                        contentDescription = "Analytics"
+                                    )
+                                },
+                                label = { Text("Analytics") },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_analytics")
+                            )
+                            NavigationBarItem(
+                                selected = isDebts,
+                                onClick = { navigateTopLevel(DebtsRoute) },
+                                icon = {
+                                    Icon(
+                                        if (isDebts) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance,
+                                        contentDescription = "Debts"
+                                    )
+                                },
+                                label = { Text("Debts") },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_debts")
+                            )
+                            NavigationBarItem(
+                                selected = !isTopLevel || showMoreSheet,
+                                onClick = {
+                                    openMoreToSettings = false
+                                    showMoreSheet = true
+                                },
+                                icon = {
+                                    Icon(
+                                        if (!isTopLevel || showMoreSheet) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
+                                        contentDescription = "More"
+                                    )
+                                },
+                                label = { Text("More") },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_more")
+                            )
+                        }
+                    }
+                }
+            },
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = Zinc850,
+                        contentColor = Zinc100,
+                        actionColor = Emerald400
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (useRail) {
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = Zinc100,
+                        selectedTextColor = Zinc100,
+                        indicatorColor = Zinc800,
+                        unselectedIconColor = Zinc500,
+                        unselectedTextColor = Zinc500
+                    )
+                    NavigationRail(
+                        containerColor = Zinc950,
+                        contentColor = Zinc100
+                    ) {
+                        NavigationRailItem(
+                            selected = isOverview,
+                            onClick = { navigateTopLevel(OverviewRoute) },
+                            icon = { Icon(if (isOverview) Icons.Filled.Dashboard else Icons.Outlined.Dashboard, "Overview") },
+                            label = { Text("Overview") },
+                            colors = railColors
+                        )
+                        NavigationRailItem(
+                            selected = isLedger,
+                            onClick = { navigateTopLevel(LedgerRoute) },
+                            icon = { Icon(if (isLedger) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong, "Ledger") },
+                            label = { Text("Ledger") },
+                            colors = railColors
+                        )
+                        NavigationRailItem(
+                            selected = isAnalytics,
+                            onClick = { navigateTopLevel(AnalyticsRoute) },
+                            icon = { Icon(if (isAnalytics) Icons.Filled.BarChart else Icons.Outlined.BarChart, "Analytics") },
+                            label = { Text("Analytics") },
+                            colors = railColors
+                        )
+                        NavigationRailItem(
+                            selected = isDebts,
+                            onClick = { navigateTopLevel(DebtsRoute) },
+                            icon = { Icon(if (isDebts) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance, "Debts") },
+                            label = { Text("Debts") },
+                            colors = railColors
+                        )
+                        NavigationRailItem(
+                            selected = !isTopLevel || showMoreSheet,
+                            onClick = {
+                                openMoreToSettings = false
+                                showMoreSheet = true
+                            },
+                            icon = { Icon(Icons.Outlined.MoreHoriz, "More") },
+                            label = { Text("More") },
+                            colors = railColors
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = OverviewRoute,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 760.dp)
+                    ) {
+                        composable<OverviewRoute> {
+                            DashboardScreen(
+                                uiState = uiState,
+                                connectionState = connectionState,
+                                advisorState = advisorState,
+                                viewModel = viewModel,
+                                onOpenAddTransaction = { tx ->
+                                    editingTx = tx
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                },
+                                onNavigateToReports = {
+                                    openAnalyticsSpendingTab = false
+                                    openAnalyticsBudgetsTab = true
+                                    navigateTopLevel(AnalyticsRoute)
+                                },
+                                onNavigateToSpendingBreakdown = {
+                                    openAnalyticsBudgetsTab = false
+                                    openAnalyticsSpendingTab = true
+                                    navigateTopLevel(AnalyticsRoute)
+                                },
+                                onNavigateToSavings = { navigateSecondary(SavingsRoute) },
+                                onNavigateToCards = { navigateSecondary(CreditCardsRoute) },
+                                onNavigateToDebts = { navigateTopLevel(DebtsRoute) },
+                                onNavigateToAdvisor = { navigateSecondary(AdvisorRoute) },
+                                onNavigateToSubscriptions = { navigateSecondary(SubscriptionsRoute) },
+                                onNavigateToNetWorth = { navigateSecondary(NetWorthRoute) },
+                                onNavigateToCalendar = { navigateSecondary(CalendarRoute) },
+                                onOpenBackendLogin = { viewModel.openBackendLogin() },
+                                onRequestNotificationPermission = { requestNotificationPermission() }
+                            )
+                        }
+                        composable<LedgerRoute> {
+                            LedgerScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onOpenAddTransaction = { tx ->
+                                    editingTx = tx
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                },
+                                onOpenReceiptScanner = { navigateSecondary(ReceiptScannerRoute) },
+                                onOpenTrash = { navigateSecondary(TrashRoute) },
+                                onNavigateToBudgets = {
+                                    openAnalyticsSpendingTab = false
+                                    openAnalyticsBudgetsTab = true
+                                    navigateTopLevel(AnalyticsRoute)
+                                },
+                                onRequestNotificationPermission = { requestNotificationPermission() }
+                            )
+                        }
+                        composable<AnalyticsRoute> {
+                            ReportsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                openBudgetsTabRequested = openAnalyticsBudgetsTab,
+                                onConsumedBudgetsTabRequest = { openAnalyticsBudgetsTab = false },
+                                openSpendingTabRequested = openAnalyticsSpendingTab,
+                                onConsumedSpendingTabRequest = { openAnalyticsSpendingTab = false },
+                                onOpenAddTransaction = { tx ->
+                                    editingTx = tx
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                },
+                                onNavigateToNetWorth = { navigateSecondary(NetWorthRoute) },
+                                onRequestNotificationPermission = { requestNotificationPermission() }
+                            )
+                        }
+                        composable<DebtsRoute> {
+                            DebtsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<QuickAddRoute> {
+                            QuickAddScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<SavingsRoute> {
+                            SavingsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<CreditCardsRoute> {
+                            CreditCardsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<SubscriptionsRoute> {
+                            SubscriptionsScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onAddRecurringExpense = {
+                                    editingTx = null
+                                    defaultTxRecurrence = Recurrence.MONTHLY
+                                    showTxDialog = true
+                                },
+                                onRequestNotificationPermission = { requestNotificationPermission() }
+                            )
+                        }
+                        composable<RulesRoute> {
+                            RulesScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<TrashRoute> {
+                            TrashScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<AdvisorRoute> {
+                            AskFinTrackScreen(
+                                connectionState = connectionState,
+                                advisorState = advisorState,
+                                onSendMessage = { viewModel.sendAdvisorMessage(it) },
+                                onClearChat = { viewModel.clearAdvisorChat() },
+                                onOpenLogin = { viewModel.openBackendLogin() }
+                            )
+                        }
+                        composable<ReceiptScannerRoute> {
+                            ReceiptScannerScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onSavedToLedger = { navController.popBackStack() }
+                            )
+                        }
+                        composable<NetWorthRoute> {
+                            NetWorthScreen(
+                                uiState = uiState,
+                                viewModel = viewModel
+                            )
+                        }
+                        composable<CalendarRoute> {
+                            CashFlowCalendarScreen(
+                                uiState = uiState,
+                                viewModel = viewModel,
+                                onOpenAddTransaction = { tx ->
+                                    editingTx = tx
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showMoreSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val primaryTiles = listOf(
+                MoreTileEntry(CalendarRoute, "Calendar", Icons.Outlined.CalendarMonth, Emerald400, uiState.upcomingBills.size, "cash-flow_calendar"),
+                MoreTileEntry(NetWorthRoute, "Net Worth", Icons.AutoMirrored.Outlined.TrendingUp, Sky400, uiState.snapshot.settings.investmentAccounts.size, "net_worth_&_investments"),
+                MoreTileEntry(SavingsRoute, "Savings", Icons.Outlined.Savings, Emerald400, 0, "savings_goals"),
+                MoreTileEntry(CreditCardsRoute, "Cards", Icons.Outlined.CreditCard, Violet400, 0, "credit_cards"),
+                MoreTileEntry(SubscriptionsRoute, "Subscriptions", Icons.Outlined.Repeat, Amber400, uiState.paymentReminders.size, "subscriptions"),
+                MoreTileEntry(AdvisorRoute, "Ask AI", Icons.Outlined.AutoAwesome, Emerald400, 0, "ask_fintrack_ai")
+            )
+            val utilityTiles = listOf(
+                MoreTileEntry(ReceiptScannerRoute, "Scan Receipt", Icons.Outlined.DocumentScanner, Sky400, 0, "scan_receipt"),
+                MoreTileEntry(QuickAddRoute, "Quick Add", Icons.Outlined.Bolt, Amber400, 0, "quick_add"),
+                MoreTileEntry(RulesRoute, "Rules", Icons.Outlined.AutoFixHigh, Violet400, 0, "rules"),
+                MoreTileEntry(TrashRoute, "Trash", Icons.Outlined.DeleteOutline, if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400, uiState.trashedTransactions.size, "trash")
+            )
+            ModalBottomSheet(
+                onDismissRequest = {
+                    showMoreSheet = false
+                    openMoreToSettings = false
+                },
+                sheetState = sheetState,
+                containerColor = Zinc950,
+                contentColor = Zinc100
+            ) {
+                MoreMenuSheetContent(
+                    primaryTiles = primaryTiles,
+                    utilityTiles = utilityTiles,
+                    selectedTheme = uiState.snapshot.settings.appTheme,
+                    initialTabSettings = openMoreToSettings,
+                    biometricLockState = biometricLockState,
+                    connectionState = connectionState,
+                    onSelectTheme = { preset -> viewModel.setAppTheme(preset) },
+                    onNavigate = { navigateSecondary(it) },
+                    onToggleBiometricLock = { wantEnabled ->
+                        if (!wantEnabled && biometricLockState.availability == BiometricAvailability.READY) {
+                            val activity = fragmentActivity ?: return@MoreMenuSheetContent
+                            BiometricAuthManager.authenticate(
+                                activity = activity,
+                                title = "Disable Biometric Lock",
+                                subtitle = "Confirm your identity to turn off startup lock",
+                                onSuccess = { viewModel.setBiometricLockEnabled(false) },
+                                onError = { _, _ -> Unit }
+                            )
+                        } else {
+                            viewModel.setBiometricLockEnabled(wantEnabled)
+                        }
+                    },
+                    onSelectRelockTimeout = { sec -> viewModel.setRelockTimeoutSeconds(sec) },
+                    onLockNow = {
+                        showMoreSheet = false
+                        viewModel.lockAppNow()
+                    },
+                    onOpenDeviceSecuritySettings = {
+                        showMoreSheet = false
+                        openDeviceSecuritySettings()
+                    },
+                    onSyncNow = {
+                        showMoreSheet = false
+                        viewModel.syncFromBackend()
+                    },
+                    onSignOut = {
+                        showMoreSheet = false
+                        viewModel.signOut()
+                    },
+                    onSignOutAllDevices = {
+                        showMoreSheet = false
+                        viewModel.signOutAllDevices()
+                    },
+                    onOpenBackendLogin = {
+                        showMoreSheet = false
+                        viewModel.openBackendLogin()
+                    }
+                )
+            }
+        }
+
+        if (showTxDialog) {
+            TransactionEditorDialog(
+                existing = editingTx,
+                creditCards = uiState.snapshot.creditCards,
+                defaultRecurrence = defaultTxRecurrence,
+                onDismiss = { showTxDialog = false },
+                onSave = { id, name, amount, type, cat, date, acctId, acctName, acctType, isPaid, rec, notes, tags ->
+                    viewModel.saveTransaction(
+                        existingId = id,
+                        name = name,
+                        amount = amount,
+                        type = type,
+                        category = cat,
+                        date = date,
+                        accountId = acctId,
+                        accountName = acctName,
+                        accountType = acctType,
+                        isPaid = isPaid,
+                        recurrence = rec,
+                        notes = notes,
+                        tags = tags
+                    )
+                }
+            )
+        }
+    }
+    }
+}
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> baseContext.findFragmentActivity()
+    else -> null
+}

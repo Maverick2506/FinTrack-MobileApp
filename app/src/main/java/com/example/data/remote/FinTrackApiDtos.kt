@@ -1,0 +1,447 @@
+package com.example.data.remote
+
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+
+/**
+ * Sequelize on PostgreSQL (Neon) serializes DECIMAL columns as JSON strings (e.g. "642.80"),
+ * while SQLite serializes them as numbers (642.8). This serializer decodes both seamlessly.
+ */
+object FlexibleDoubleSerializer : KSerializer<Double> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleDouble", PrimitiveKind.DOUBLE)
+
+    override fun serialize(encoder: Encoder, value: Double) {
+        encoder.encodeDouble(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Double {
+        if (decoder is JsonDecoder) {
+            val elem = decoder.decodeJsonElement()
+            if (elem is JsonNull) return 0.0
+            if (elem is JsonPrimitive) {
+                return elem.doubleOrNull ?: elem.content.toDoubleOrNull() ?: 0.0
+            }
+            return 0.0
+        }
+        return decoder.decodeDouble()
+    }
+}
+
+object NullableFlexibleDoubleSerializer : KSerializer<Double?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("NullableFlexibleDouble", PrimitiveKind.DOUBLE)
+
+    override fun serialize(encoder: Encoder, value: Double?) {
+        if (value == null) encoder.encodeDouble(0.0) else encoder.encodeDouble(value)
+    }
+
+    override fun deserialize(decoder: Decoder): Double? {
+        if (decoder is JsonDecoder) {
+            val elem = decoder.decodeJsonElement()
+            if (elem is JsonNull) return null
+            if (elem is JsonPrimitive) {
+                val raw = elem.content.trim()
+                if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return null
+                return elem.doubleOrNull ?: raw.toDoubleOrNull()
+            }
+            return null
+        }
+        return runCatching { decoder.decodeDouble() }.getOrNull()
+    }
+}
+
+@Serializable
+data class HealthResponse(
+    val status: String = "ok",
+    val ai: Boolean = false
+)
+
+@Serializable
+data class LoginRequest(
+    val password: String
+)
+
+@Serializable
+data class LoginResponse(
+    val token: String
+)
+
+@Serializable
+data class SignOutAllResponse(
+    val signedOut: Boolean = true,
+    val tokenVersion: Int = 0
+)
+
+@Serializable
+data class ApiErrorResponse(
+    val error: String? = null,
+    val message: String? = null
+)
+
+// --- Dashboard & Checking ---
+
+@Serializable
+data class DashboardResponseDto(
+    val monthlySummary: MonthlySummaryDto? = null,
+    val checkingAccount: CheckingAccountDto? = null,
+    val balancesSummary: BalancesSummaryDto? = null
+)
+
+@Serializable
+data class MonthlySummaryDto(
+    @Serializable(with = FlexibleDoubleSerializer::class) val totalIncome: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val totalSpending: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val netFlow: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val previousMonthNetFlow: Double = 0.0
+)
+
+@Serializable
+data class CheckingAccountDto(
+    val id: String = "checking",
+    val name: String = "Primary Checking",
+    @Serializable(with = FlexibleDoubleSerializer::class) val initialBalance: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val currentBalance: Double = 0.0
+)
+
+@Serializable
+data class BalancesSummaryDto(
+    @Serializable(with = FlexibleDoubleSerializer::class) val checking: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val savings: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val debt: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val cards: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val netWorth: Double = 0.0
+)
+
+@Serializable
+data class UpdateCheckingRequest(
+    val balance: Double
+)
+
+// --- Ledger & Transactions ---
+
+@Serializable
+data class LedgerResponseDto(
+    val rows: List<LedgerRowDto> = emptyList(),
+    val hasMore: Boolean = false,
+    val from: String? = null,
+    val to: String? = null,
+    val reviewCount: Int = 0
+)
+
+@Serializable
+data class LedgerRowDto(
+    val id: String,
+    val type: String = "expense",
+    val name: String = "",
+    @Serializable(with = FlexibleDoubleSerializer::class) val amount: Double = 0.0,
+    val date: String = "",
+    val category: String = "Other",
+    @SerialName("is_paid") val isPaid: Boolean = true,
+    val recurrence: String = "none",
+    val recurringGroupId: String? = null,
+    val notes: String? = null,
+    val tags: List<String>? = null,
+    val fromAccountId: String? = null,
+    val creditCardId: String? = null,
+    val targetAccountId: String? = null,
+    val fromAccount: String? = null,
+    val toAccount: String? = null,
+    val fromAccountType: String? = null,
+    val toAccountType: String? = null,
+    val deletedAt: String? = null
+)
+
+@Serializable
+data class CreateExpenseRequest(
+    val name: String,
+    val amount: Double,
+    @SerialName("due_date") val dueDate: String,
+    val category: String,
+    @SerialName("is_paid") val isPaid: Boolean,
+    val creditCardId: String? = null,
+    val recurrence: String = "none",
+    val notes: String? = null,
+    val tags: List<String>? = null,
+    val clientRef: String? = null
+)
+
+@Serializable
+data class UpdateExpenseRequest(
+    val name: String? = null,
+    val amount: Double? = null,
+    @SerialName("due_date") val dueDate: String? = null,
+    val category: String? = null,
+    @SerialName("is_paid") val isPaid: Boolean? = null,
+    val creditCardId: String? = null,
+    val recurrence: String? = null,
+    val notes: String? = null,
+    val tags: List<String>? = null
+)
+
+@Serializable
+data class CreatePaychequeRequest(
+    val name: String,
+    val amount: Double,
+    @SerialName("payment_date") val paymentDate: String,
+    val recurrence: String = "none",
+    val notes: String? = null,
+    val tags: List<String>? = null,
+    val clientRef: String? = null
+)
+
+@Serializable
+data class RestoreExpensesRequest(
+    val ids: List<String>
+)
+
+// --- Credit Cards ---
+
+@Serializable
+data class CreditCardDto(
+    val id: String,
+    val name: String,
+    @Serializable(with = FlexibleDoubleSerializer::class) val currentBalance: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val initialBalance: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val creditLimit: Double = 0.0,
+    val dueDate: String? = null,
+    val statementDay: Int? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val interestRate: Double? = null
+)
+
+@Serializable
+data class CreateCreditCardRequest(
+    val name: String,
+    val creditLimit: Double,
+    val currentBalance: Double,
+    val dueDate: String? = null,
+    val statementDay: Int? = null
+)
+
+@Serializable
+data class UpdateCreditCardRequest(
+    val name: String? = null,
+    val creditLimit: Double? = null,
+    val currentBalance: Double? = null,
+    val dueDate: String? = null,
+    val statementDay: Int? = null
+)
+
+@Serializable
+data class PaymentAmountRequest(
+    val amount: Double
+)
+
+@Serializable
+data class ReconcileAccountRequest(
+    val actualBalance: Double,
+    val reason: String = "adjustment"
+)
+
+// --- Debts ---
+
+@Serializable
+data class DebtDto(
+    val id: String,
+    val name: String,
+    @SerialName("total_amount") @Serializable(with = FlexibleDoubleSerializer::class) val totalAmount: Double = 0.0,
+    @SerialName("total_remaining") @Serializable(with = FlexibleDoubleSerializer::class) val totalRemaining: Double = 0.0,
+    @SerialName("monthly_payment") @Serializable(with = NullableFlexibleDoubleSerializer::class) val monthlyPayment: Double? = null,
+    @SerialName("auto_pay") val autoPay: Boolean = false,
+    @SerialName("next_due_date") val nextDueDate: String? = null,
+    @SerialName("payment_frequency") val paymentFrequency: String = "monthly",
+    @SerialName("interest_rate") @Serializable(with = NullableFlexibleDoubleSerializer::class) val interestRate: Double? = null,
+    @SerialName("is_paid_down") val isPaidDown: Boolean = false,
+    @SerialName("is_archived") val isArchived: Boolean = false,
+    val isActive: Boolean = true
+)
+
+@Serializable
+data class CreateDebtRequest(
+    val name: String,
+    @SerialName("total_amount") val totalAmount: Double,
+    @SerialName("monthly_payment") val monthlyPayment: Double? = null,
+    @SerialName("auto_pay") val autoPay: Boolean = false,
+    @SerialName("payment_frequency") val paymentFrequency: String = "monthly",
+    @SerialName("interest_rate") val interestRate: Double? = null
+)
+
+@Serializable
+data class UpdateDebtRequest(
+    val name: String? = null,
+    @SerialName("total_amount") val totalAmount: Double? = null,
+    @SerialName("total_remaining") val totalRemaining: Double? = null,
+    @SerialName("monthly_payment") val monthlyPayment: Double? = null,
+    @SerialName("auto_pay") val autoPay: Boolean? = null,
+    @SerialName("payment_frequency") val paymentFrequency: String? = null,
+    @SerialName("interest_rate") val interestRate: Double? = null
+)
+
+// --- Savings Goals ---
+
+@Serializable
+data class SavingsGoalDto(
+    val id: String,
+    val name: String,
+    @SerialName("current_amount") @Serializable(with = FlexibleDoubleSerializer::class) val currentAmount: Double = 0.0,
+    @SerialName("goal_amount") @Serializable(with = FlexibleDoubleSerializer::class) val goalAmount: Double = 0.0,
+    @Serializable(with = FlexibleDoubleSerializer::class) val initialBalance: Double = 0.0,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val targetAmount: Double? = null,
+    @SerialName("target_date") val targetDate: String? = null,
+    val dueDate: String? = null,
+    val registeredType: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val contributionRoom: Double? = null,
+    @Serializable(with = FlexibleDoubleSerializer::class) val contributedLast90Days: Double = 0.0
+)
+
+@Serializable
+data class CreateSavingsGoalRequest(
+    val name: String,
+    @SerialName("target_amount") val targetAmount: Double,
+    @SerialName("current_amount") val currentAmount: Double,
+    @SerialName("target_date") val targetDate: String? = null,
+    val registeredType: String? = null,
+    val contributionRoom: Double? = null
+)
+
+@Serializable
+data class UpdateSavingsGoalRequest(
+    val name: String? = null,
+    @SerialName("target_amount") val targetAmount: Double? = null,
+    @SerialName("current_amount") val currentAmount: Double? = null,
+    @SerialName("target_date") val targetDate: String? = null,
+    val registeredType: String? = null,
+    val contributionRoom: Double? = null
+)
+
+// --- Rules, Budgets, Settings ---
+
+@Serializable
+data class RuleDto(
+    val id: String,
+    val match: String,
+    val category: String? = null,
+    val accountId: String? = null,
+    val accountName: String? = null,
+    val priority: Int = 100
+)
+
+@Serializable
+data class CreateRuleRequest(
+    val match: String,
+    val category: String? = null,
+    val accountId: String? = null,
+    val priority: Int = 100
+)
+
+@Serializable
+data class BudgetDto(
+    val id: String? = null,
+    val category: String,
+    @Serializable(with = FlexibleDoubleSerializer::class) val monthlyLimit: Double = 0.0,
+    val rollover: Boolean = false
+)
+
+@Serializable
+data class SetBudgetRequest(
+    val monthlyLimit: Double,
+    val rollover: Boolean = false
+)
+
+@Serializable
+data class ForecastBufferDto(
+    @Serializable(with = FlexibleDoubleSerializer::class) val buffer: Double = 200.0
+)
+
+@Serializable
+data class SetForecastBufferRequest(
+    val buffer: Double
+)
+
+@Serializable
+data class PaySettingsDto(
+    val expectedPay: ExpectedPayDto? = null
+)
+
+@Serializable
+data class ExpectedPayDto(
+    val nextDate: String? = null,
+    val cadence: String = "bi-weekly",
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null
+)
+
+@Serializable
+data class SetExpectedPayRequest(
+    val nextDate: String,
+    val cadence: String,
+    val amount: Double
+)
+
+@Serializable
+data class DebtInterestSettingDto(
+    val enabled: Boolean = true
+)
+
+// --- AI Advisor & Categorization ---
+
+@Serializable
+data class CategorizeExpenseRequest(
+    val name: String
+)
+
+@Serializable
+data class CategorizeExpenseResponse(
+    val category: String = "Other",
+    val source: String = "default",
+    val accountId: String? = null
+)
+
+@Serializable
+data class ChatMessageDto(
+    val role: String, // "user" or "model"
+    val text: String
+)
+
+@Serializable
+data class ChatAdvisorRequest(
+    val message: String,
+    val history: List<ChatMessageDto> = emptyList()
+)
+
+@Serializable
+data class ChatAdvisorResponse(
+    val reply: String = ""
+)
+
+@Serializable
+data class FinancialAdviceRequest(
+    val month: Int? = null,
+    val year: Int? = null,
+    val force: Boolean = false
+)
+
+@Serializable
+data class FinancialAdviceTipDto(
+    val title: String = "",
+    val detail: String = "",
+    val impact: String? = null
+)
+
+@Serializable
+data class FinancialAdviceResponse(
+    val summary: String = "",
+    val headline: String? = null,
+    val tips: List<FinancialAdviceTipDto> = emptyList(),
+    val advice: String? = null,
+    val cached: Boolean = false
+)
