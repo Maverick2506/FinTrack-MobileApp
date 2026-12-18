@@ -24,14 +24,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -51,6 +54,7 @@ import com.example.data.model.TransactionType
 import com.example.domain.FormatUtils
 import com.example.domain.QuickAddParser
 import com.example.ui.components.CategoryIconBadge
+import com.example.ui.components.FinTrackDatePickerDialog
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.MoneyText
 import com.example.ui.components.PrimaryActionButton
@@ -74,18 +78,33 @@ fun QuickAddScreen(
     viewModel: FinTrackViewModel
 ) {
     var input by remember { mutableStateOf("") }
-    val draft = remember(input, uiState.snapshot.creditCards, uiState.snapshot.rules) {
+    var selectedDateOverride by remember { mutableStateOf<String?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    val parsedDraft = remember(input, uiState.snapshot.creditCards, uiState.snapshot.rules) {
         QuickAddParser.parse(
             input = input,
             creditCards = uiState.snapshot.creditCards,
             rules = uiState.snapshot.rules
         )
     }
+    val draft = remember(parsedDraft, selectedDateOverride) {
+        val overrideLocal = selectedDateOverride?.let { FormatUtils.parseDateOrNull(it) }
+        if (overrideLocal != null) {
+            parsedDraft.copy(
+                date = overrideLocal.toString(),
+                isPaid = !overrideLocal.isAfter(FormatUtils.torontoToday())
+            )
+        } else {
+            parsedDraft
+        }
+    }
 
     fun submit() {
         if (!draft.isValid) return
         viewModel.saveQuickAdd(draft, input)
         input = ""
+        selectedDateOverride = null
     }
 
     LazyColumn(
@@ -136,10 +155,63 @@ fun QuickAddScreen(
                     shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { submit() }),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showDatePicker = true },
+                            modifier = Modifier.testTag("quick_add_date_picker_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Pick transaction date from calendar",
+                                tint = if (selectedDateOverride != null) Emerald400 else Zinc400
+                            )
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("quick_add_input")
                 )
+                if (selectedDateOverride != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AssistChip(
+                            onClick = { showDatePicker = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarToday,
+                                    contentDescription = null,
+                                    tint = Emerald400,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = "Date: ${FormatUtils.formatShortDateWithYear(selectedDateOverride)}",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = EmeraldSurface,
+                                labelColor = Emerald400
+                            ),
+                            modifier = Modifier.testTag("quick_add_selected_date_chip")
+                        )
+                        IconButton(
+                            onClick = { selectedDateOverride = null },
+                            modifier = Modifier.testTag("quick_add_clear_date_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Reset selected date",
+                                tint = Zinc400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 PrimaryActionButton(
                     text = if (draft.isValid && draft.amount != null) {
@@ -201,9 +273,28 @@ fun QuickAddScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        PreviewBadge(
-                            icon = Icons.Outlined.CalendarToday,
-                            text = FormatUtils.formatShortDate(draft.date)
+                        AssistChip(
+                            onClick = { showDatePicker = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = Emerald400,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = FormatUtils.formatShortDate(draft.date),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = Zinc850,
+                                labelColor = Zinc100
+                            ),
+                            modifier = Modifier.testTag("quick_add_preview_date_chip")
                         )
                         PreviewBadge(
                             icon = Icons.Outlined.CreditCard,
@@ -274,6 +365,15 @@ fun QuickAddScreen(
                 }
             }
         }
+    }
+
+    if (showDatePicker) {
+        val initialDate = FormatUtils.parseDateOrNull(draft.date) ?: FormatUtils.torontoToday()
+        FinTrackDatePickerDialog(
+            initialDate = initialDate,
+            onDismiss = { showDatePicker = false },
+            onDateSelected = { picked -> selectedDateOverride = picked }
+        )
     }
 }
 

@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.FragmentActivity
@@ -181,6 +182,16 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     val fragmentActivity = remember(context) { context.findFragmentActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Keep FLAG_SECURE synchronized with the biometric lock setting to hide balances in Recents/screenshots
+    LaunchedEffect(fragmentActivity, biometricLockState.isEnabled) {
+        val window = fragmentActivity?.window ?: return@LaunchedEffect
+        if (biometricLockState.isEnabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     // Track background/resume lifecycle for automatic re-locking and enrollment re-checks
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -223,6 +234,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
             BiometricLockScreen(
                 lockState = biometricLockState,
                 onTriggerBiometricPrompt = { launchUnlockPrompt() },
+                onRetryBiometricCheck = { viewModel.retryBiometricCheck() },
                 onOpenDeviceSecuritySettings = { openDeviceSecuritySettings() },
                 onContinueUnenrolled = { viewModel.continueWithoutEnrolledBiometrics() }
             )

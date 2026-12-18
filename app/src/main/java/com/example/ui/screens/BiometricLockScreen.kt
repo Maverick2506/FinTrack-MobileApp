@@ -87,6 +87,7 @@ import com.example.ui.viewmodel.BiometricLockState
 fun BiometricLockScreen(
     lockState: BiometricLockState,
     onTriggerBiometricPrompt: () -> Unit,
+    onRetryBiometricCheck: () -> Unit,
     onOpenDeviceSecuritySettings: () -> Unit,
     onContinueUnenrolled: () -> Unit
 ) {
@@ -99,6 +100,7 @@ fun BiometricLockScreen(
 
     val isReady = lockState.availability == BiometricAvailability.READY
     val isNoneEnrolled = lockState.availability == BiometricAvailability.NONE_ENROLLED
+    val isUnavailable = lockState.availability == BiometricAvailability.UNAVAILABLE
 
     Box(
         modifier = Modifier
@@ -157,7 +159,11 @@ fun BiometricLockScreen(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = if (isReady) "FINTRACK VAULT LOCKED" else "BIOMETRIC SETUP REQUIRED",
+                            text = when {
+                                isReady -> "FINTRACK VAULT LOCKED"
+                                isUnavailable -> "BIOMETRIC SENSOR UNAVAILABLE"
+                                else -> "BIOMETRIC SETUP REQUIRED"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isReady) Emerald400 else Amber400,
                             fontWeight = FontWeight.SemiBold
@@ -165,17 +171,24 @@ fun BiometricLockScreen(
                     }
 
                     Text(
-                        text = if (isReady) "Verify Your Identity" else "Set Up Biometric Lock",
+                        text = when {
+                            isReady -> "Verify Your Identity"
+                            isUnavailable -> "Biometrics Temporarily Unavailable"
+                            else -> "Set Up Biometric Lock"
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         color = Zinc100,
                         textAlign = TextAlign.Center
                     )
 
                     Text(
-                        text = if (isReady) {
-                            "Use your fingerprint, face unlock, or device passcode to open FinTrack."
-                        } else {
-                            "No fingerprint, face unlock, or screen lock is enrolled on this device yet. Add one in Android Settings to lock FinTrack automatically."
+                        text = when {
+                            isReady ->
+                                "Use your fingerprint, face unlock, or device passcode to open FinTrack."
+                            isUnavailable ->
+                                "Your device's biometric sensor is temporarily unavailable or needs a security update. FinTrack stays locked until verification is available."
+                            else ->
+                                "No fingerprint, face unlock, or screen lock is enrolled on this device yet. Add one in Android Settings to lock FinTrack automatically."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Zinc400,
@@ -299,12 +312,37 @@ fun BiometricLockScreen(
                                 color = Zinc400
                             )
                         }
+                    } else if (isUnavailable) {
+                        Button(
+                            onClick = onRetryBiometricCheck,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("biometric_retry_unavailable_button"),
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Zinc100,
+                                contentColor = Zinc950
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Security,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Retry Biometric Check",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     } else {
                         TextButton(
                             onClick = onContinueUnenrolled,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("biometric_continue_unavailable_button")
+                                .testTag("biometric_continue_no_hardware_button")
                         ) {
                             Text("Continue to FinTrack", color = Emerald400)
                         }

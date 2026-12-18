@@ -43,6 +43,7 @@ import com.example.ui.theme.Zinc400
 import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import java.time.LocalDate
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,7 +82,8 @@ fun TransactionEditorDialog(
     var tagsText by remember { mutableStateOf(existing?.tags?.joinToString(", ") ?: "") }
 
     val parsedAmount = amountText.toDoubleOrNull()
-    val canSave = name.isNotBlank() && parsedAmount != null && parsedAmount > 0.0
+    val validDate = runCatching { LocalDate.parse(date.trim()) }.isSuccess
+    val canSave = name.isNotBlank() && parsedAmount != null && parsedAmount > 0.0 && validDate
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -130,25 +132,24 @@ fun TransactionEditorDialog(
                         .testTag("tx_name_input")
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it },
-                        label = { Text("Amount ($)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("tx_amount_input")
-                    )
-                    OutlinedTextField(
-                        value = date,
-                        onValueChange = { date = it },
-                        label = { Text("Date (YYYY-MM-DD)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount ($)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_amount_input")
+                )
+
+                DatePickerField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "Date",
+                    inputTestTag = "tx_date_input",
+                    pickerButtonTestTag = "tx_date_picker_button"
+                )
 
                 if (type == TransactionType.EXPENSE) {
                     Text("Category", style = MaterialTheme.typography.labelMedium, color = Zinc400)
@@ -355,7 +356,8 @@ fun ExpectedPayDialog(
         mutableStateOf(currentNextDate ?: FormatUtils.torontoToday().plusDays(14).toString())
     }
     val parsed = amountText.toDoubleOrNull()
-    val valid = parsed != null && parsed > 0.0
+    val validDate = runCatching { LocalDate.parse(nextDate.trim()) }.isSuccess
+    val valid = parsed != null && parsed > 0.0 && validDate
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -377,12 +379,12 @@ fun ExpectedPayDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                DatePickerField(
                     value = nextDate,
                     onValueChange = { nextDate = it },
-                    label = { Text("Next payday (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Next Payday",
+                    inputTestTag = "expected_pay_date_input",
+                    pickerButtonTestTag = "expected_pay_date_picker_button"
                 )
                 Text("Cadence", style = MaterialTheme.typography.labelMedium, color = Zinc400)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

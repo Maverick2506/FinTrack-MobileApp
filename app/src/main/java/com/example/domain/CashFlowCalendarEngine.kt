@@ -4,6 +4,7 @@ import com.example.data.model.FinTrackSnapshot
 import com.example.data.model.Recurrence
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -130,6 +131,7 @@ object CashFlowCalendarEngine {
         for (tx in monthTx) {
             val d = FormatUtils.parseDateOrNull(tx.date) ?: continue
             val kind = when {
+                tx.isAdjustment() -> CalendarEventKind.TRANSFER
                 tx.type == TransactionType.INCOME -> {
                     recordedIncomeDates.add(d)
                     CalendarEventKind.INCOME_ACTUAL
@@ -139,7 +141,7 @@ object CashFlowCalendarEngine {
                 !tx.isPaid -> CalendarEventKind.BILL_UNPAID
                 else -> CalendarEventKind.EXPENSE_PAID
             }
-            if (tx.type == TransactionType.EXPENSE) {
+            if (tx.type == TransactionType.EXPENSE && !tx.isAdjustment()) {
                 recordedExpenseKeys.add("${tx.name.trim().lowercase()}|${tx.date}")
             }
             addEvent(
@@ -326,7 +328,7 @@ object CashFlowCalendarEngine {
         today: LocalDate = FormatUtils.torontoToday()
     ): PaychequeCyclePlan {
         val settings = snapshot.settings
-        val activeTx = snapshot.transactions.filter { it.deletedAt == null }
+        val activeTx = snapshot.transactions.filter { it.deletedAt == null && !it.isAdjustment() }
         val cadence = if (settings.expectedPayCadence == Recurrence.NONE) {
             Recurrence.BI_WEEKLY
         } else {

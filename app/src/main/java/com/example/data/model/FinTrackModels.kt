@@ -57,6 +57,8 @@ data class Transaction(
     val deletedAt: Long? = null
 )
 
+fun Transaction.isAdjustment(): Boolean = category.equals("Adjustment", ignoreCase = true)
+
 @Serializable
 data class CreditCard(
     val id: String,

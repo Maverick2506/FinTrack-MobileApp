@@ -22,6 +22,7 @@ import com.example.data.model.SavingsAllocationRule
 import com.example.data.model.SavingsGoal
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import com.example.data.remote.AdvisorMessage
 import com.example.data.remote.FinTrackBackendSync
 import com.example.data.remote.FinTrackRemoteClient
@@ -40,6 +41,7 @@ import com.example.notifications.BillReminderNotificationHelper
 import com.example.notifications.BudgetNotificationHelper
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,6 +55,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.util.UUID
+import kotlin.math.max
 
 data class CategorySpendingItem(
     val category: String,
@@ -150,6 +153,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private val _advisorState = MutableStateFlow(AdvisorUiState())
     val advisorState: StateFlow<AdvisorUiState> = _advisorState.asStateFlow()
 
+    private var syncJob: Job? = null
     private var lastBackgroundedAtMs: Long? = null
 
     private val _biometricLockState = MutableStateFlow(createInitialBiometricLockState(application.applicationContext))
@@ -159,10 +163,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val enabled = authStore.isBiometricLockEnabled()
         val availability = BiometricAuthManager.checkAvailability(context)
         val timeout = authStore.getRelockTimeoutSeconds()
-        val shouldLock = enabled && (
-            availability == BiometricAvailability.READY ||
-                availability == BiometricAvailability.NONE_ENROLLED
-            )
+        val shouldLock = enabled && availability != BiometricAvailability.NO_HARDWARE
         return BiometricLockState(
             isEnabled = enabled,
             availability = availability,
@@ -181,6 +182,29 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun retryBiometricCheck() {
+        val freshAvailability = BiometricAuthManager.checkAvailability(getApplication())
+        _biometricLockState.update { state ->
+            when (freshAvailability) {
+                BiometricAvailability.READY -> state.copy(
+                    availability = freshAvailability,
+                    lastError = null,
+                    promptRequestId = state.promptRequestId + 1
+                )
+                BiometricAvailability.UNAVAILABLE -> state.copy(
+                    availability = freshAvailability,
+                    isLocked = state.isEnabled || state.isLocked,
+                    lastError = "Biometric sensor is still unavailable. Please try again."
+                )
+                BiometricAvailability.NONE_ENROLLED,
+                BiometricAvailability.NO_HARDWARE -> state.copy(
+                    availability = freshAvailability,
+                    lastError = null
+                )
+            }
+        }
+    }
+
     fun onBiometricUnlockSuccess() {
         lastBackgroundedAtMs = null
         _biometricLockState.update {
@@ -196,10 +220,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun continueWithoutEnrolledBiometrics() {
         _biometricLockState.update { state ->
-            if (state.availability != BiometricAvailability.READY) {
+            if (state.availability == BiometricAvailability.NONE_ENROLLED ||
+                state.availability == BiometricAvailability.NO_HARDWARE
+            ) {
                 state.copy(isLocked = false, lastError = null)
             } else {
-                // Never allow bypassing when biometrics/device credential ARE enrolled
+                // Never allow bypassing when biometrics are READY or temporarily UNAVAILABLE
                 state
             }
         }
@@ -218,24 +244,30 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         lastBackgroundedAtMs = null
 
         _biometricLockState.update { state ->
-            val becameReadyAfterEnroll =
-                state.availability == BiometricAvailability.NONE_ENROLLED &&
+            val becameReady =
+                (state.availability == BiometricAvailability.NONE_ENROLLED ||
+                    state.availability == BiometricAvailability.UNAVAILABLE) &&
                     freshAvailability == BiometricAvailability.READY &&
                     state.isEnabled
 
             val elapsedSec = if (bgAt != null) (SystemClock.elapsedRealtime() - bgAt) / 1000L else -1L
             val timedOut = state.isEnabled &&
-                freshAvailability == BiometricAvailability.READY &&
+                freshAvailability != BiometricAvailability.NO_HARDWARE &&
                 !state.isLocked &&
                 bgAt != null &&
                 elapsedSec >= state.relockTimeoutSeconds
 
             when {
-                becameReadyAfterEnroll || timedOut -> state.copy(
+                (becameReady || timedOut) && freshAvailability == BiometricAvailability.READY -> state.copy(
                     availability = freshAvailability,
                     isLocked = true,
                     lastError = null,
                     promptRequestId = state.promptRequestId + 1
+                )
+                timedOut -> state.copy(
+                    availability = freshAvailability,
+                    isLocked = true,
+                    lastError = null
                 )
                 else -> state.copy(availability = freshAvailability)
             }
@@ -571,19 +603,24 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun syncFromBackend(silent: Boolean = false) {
         if (!isConnected()) return
-        viewModelScope.launch {
+        if (syncJob?.isActive == true) {
+            if (silent) return
+            syncJob?.cancel()
+        }
+        syncJob = viewModelScope.launch {
             _connectionState.update { it.copy(isSyncing = true, syncError = null) }
-            val currentSettings = repository.snapshot.value.settings
-            backend.fetchFullSnapshot(currentSettings)
+            val currentSnapshot = repository.snapshot.value
+            backend.fetchFullSnapshot(currentSnapshot)
                 .onSuccess { remoteSnapshot ->
-                    repository.replaceSnapshot(remoteSnapshot)
+                    repository.mergeRemoteSnapshot(remoteSnapshot)
+                    val mergedSnapshot = repository.snapshot.value
                     val todayKey = FormatUtils.torontoTodayStr()
-                    val hasAnyBalance = remoteSnapshot.settings.checkingBalance != 0.0 ||
-                        remoteSnapshot.savingsGoals.isNotEmpty() ||
-                        remoteSnapshot.settings.investmentAccounts.isNotEmpty() ||
-                        remoteSnapshot.debts.isNotEmpty() ||
-                        remoteSnapshot.creditCards.isNotEmpty()
-                    if (hasAnyBalance && remoteSnapshot.settings.netWorthHistory.none { it.date == todayKey }) {
+                    val hasAnyBalance = mergedSnapshot.settings.checkingBalance != 0.0 ||
+                        mergedSnapshot.savingsGoals.isNotEmpty() ||
+                        mergedSnapshot.settings.investmentAccounts.isNotEmpty() ||
+                        mergedSnapshot.debts.isNotEmpty() ||
+                        mergedSnapshot.creditCards.isNotEmpty()
+                    if (hasAnyBalance && mergedSnapshot.settings.netWorthHistory.none { it.date == todayKey }) {
                         repository.recordTodayNetWorthSnapshot()
                     }
                     _connectionState.update {
@@ -598,7 +635,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 .onFailure { err ->
                     val msg = backend.formatError(err)
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
-                    if (!silent) notify(msg)
+                    if (!silent && msg.isNotBlank()) notify(msg)
                 }
         }
     }
@@ -618,10 +655,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             _connectionState.update { it.copy(isSyncing = true, syncError = null) }
             remoteAction()
                 .onSuccess {
-                    val currentSettings = repository.snapshot.value.settings
-                    backend.fetchFullSnapshot(currentSettings)
+                    val currentSnapshot = repository.snapshot.value
+                    backend.fetchFullSnapshot(currentSnapshot)
                         .onSuccess { fresh ->
-                            repository.replaceSnapshot(fresh)
+                            repository.mergeRemoteSnapshot(fresh)
                             _connectionState.update {
                                 it.copy(
                                     isSyncing = false,
@@ -638,7 +675,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 .onFailure { err ->
                     val msg = backend.formatError(err)
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
-                    notify(msg)
+                    if (msg.isNotBlank()) notify(msg)
                 }
         }
     }
@@ -720,20 +757,20 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val ymPrefix = month.toString()
         val monthTx = activeTx.filter { it.date.startsWith(ymPrefix) }
 
-        val monthIncome = monthTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
-        val monthExpenses = monthTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
+        val monthIncome = monthTx.filter { it.type == TransactionType.INCOME && !it.isAdjustment() }.sumOf { it.amount }
+        val monthExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() }.sumOf { it.amount }
 
         val upcomingBills = monthTx
-            .filter { !it.isPaid && it.type == TransactionType.EXPENSE }
+            .filter { !it.isPaid && it.type == TransactionType.EXPENSE && !it.isAdjustment() }
             .sortedBy { it.date }
 
         val recurringExpenses = activeTx
-            .filter { it.type == TransactionType.EXPENSE && it.recurrence != Recurrence.NONE }
+            .filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() && it.recurrence != Recurrence.NONE }
             .sortedBy { it.name.lowercase() }
 
         val budgetMap = snapshot.budgets.associate { it.category to it.monthlyLimit }
         val groupedExpenses = monthTx
-            .filter { it.type == TransactionType.EXPENSE && it.amount > 0.0 }
+            .filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() && it.amount > 0.0 }
             .groupBy { it.category }
 
         val spendingByCategory = groupedExpenses.entries
@@ -754,7 +791,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val sixMonthTrends = (5 downTo 0).map { offset ->
             val ym = month.minusMonths(offset.toLong())
             val prefix = ym.toString()
-            val txInM = activeTx.filter { it.date.startsWith(prefix) }
+            val txInM = activeTx.filter { it.date.startsWith(prefix) && !it.isAdjustment() }
             MonthlyTrendPoint(
                 yearMonth = ym,
                 label = ym.month.name.take(3).lowercase().replaceFirstChar { it.uppercaseChar() },
@@ -768,7 +805,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val totalInvestments = snapshot.settings.investmentAccounts.sumOf { it.currentValue }
         val totalDebt = snapshot.debts.filter { it.isActive && it.totalRemaining > 0.0 }
             .sumOf { it.totalRemaining }
-        val totalCards = snapshot.creditCards.sumOf { it.currentBalance }
+        val totalCards = snapshot.creditCards.sumOf { max(0.0, it.currentBalance) }
         val netWorth = checking + totalSavings + totalInvestments - totalDebt - totalCards
         val forecast = ForecastEngine.compute(snapshot.settings, activeTx)
 
@@ -822,7 +859,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun buildBudgetImpactWarning(tx: Transaction, isNew: Boolean): String? {
-        if (tx.type != TransactionType.EXPENSE || tx.date.length < 7) return null
+        if (tx.type != TransactionType.EXPENSE || tx.isAdjustment() || tx.date.length < 7) return null
         val ym = runCatching { YearMonth.parse(tx.date.substring(0, 7)) }.getOrNull() ?: return null
         val snap = repository.snapshot.value
         val budget = snap.budgets.firstOrNull { it.category == tx.category && it.monthlyLimit > 0.0 }
@@ -989,10 +1026,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun markTransactionPaid(id: String) {
+        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
         runMutation(
             successMessage = "Marked as paid",
             localAction = { repository.markTransactionPaid(id) },
-            remoteAction = { backend.markTransactionPaid(id) }
+            remoteAction = {
+                if (tx != null) backend.markTransactionPaid(tx)
+                else Result.failure(IllegalArgumentException("Transaction not found"))
+            }
         )
     }
 
@@ -1010,10 +1051,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun restoreTransaction(id: String) {
+        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
         runMutation(
             successMessage = "Transaction restored",
             localAction = { repository.restoreTransaction(id) },
-            remoteAction = { backend.restoreTransaction(id) }
+            remoteAction = {
+                if (tx != null) backend.restoreTransaction(tx)
+                else Result.failure(IllegalArgumentException("Transaction not found"))
+            }
         )
     }
 

@@ -12,6 +12,7 @@ import com.example.data.model.RegisteredAccountType
 import com.example.data.model.SavingsGoal
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -37,10 +38,25 @@ data class FinancialAdviceCardData(
 /**
  * Coordinates all API calls and DTO mapping against Maverick2506/Fintrack-backend.
  */
-class FinTrackBackendSync(
-    val authStore: SecureAuthStore,
-    private val client: FinTrackRemoteClient
+class FinTrackBackendSync internal constructor(
+    private val authStoreOrNull: SecureAuthStore?,
+    private val clientOrNull: FinTrackRemoteClient?,
+    private val apiProvider: () -> FinTrackApiService,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
+
+    constructor(
+        authStore: SecureAuthStore,
+        client: FinTrackRemoteClient
+    ) : this(
+        authStoreOrNull = authStore,
+        clientOrNull = client,
+        apiProvider = { client.service() },
+        ioDispatcher = Dispatchers.IO
+    )
+
+    val authStore: SecureAuthStore
+        get() = requireNotNull(authStoreOrNull) { "SecureAuthStore is not configured" }
 
     fun isAuthenticated(): Boolean = !authStore.getToken().isNullOrBlank()
 
@@ -56,15 +72,16 @@ class FinTrackBackendSync(
 
     fun resetBaseUrl(): String = authStore.resetBaseUrl()
 
-    fun formatError(throwable: Throwable): String = client.formatError(throwable)
+    fun formatError(throwable: Throwable): String =
+        clientOrNull?.formatError(throwable) ?: throwable.localizedMessage.orEmpty()
 
-    suspend fun testHealth(): Result<HealthResponse> = withContext(Dispatchers.IO) {
-        runCatching { client.service().getHealth() }
+    suspend fun testHealth(): Result<HealthResponse> = withContext(ioDispatcher) {
+        runSuspendCatching { apiProvider().getHealth() }
     }
 
-    suspend fun login(password: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val response = client.service().login(LoginRequest(password = password))
+    suspend fun login(password: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val response = apiProvider().login(LoginRequest(password = password))
             if (response.token.isBlank()) {
                 throw IllegalStateException("Server did not return a session token.")
             }
@@ -77,45 +94,63 @@ class FinTrackBackendSync(
         authStore.setOfflineModeSelected(false)
     }
 
-    suspend fun signOutAllDevices(): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().signOutAll()
+    suspend fun signOutAllDevices(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().signOutAll()
             authStore.clearToken()
             authStore.setOfflineModeSelected(false)
         }
     }
 
-    suspend fun fetchFullSnapshot(existingSettings: FinTrackSettings): Result<FinTrackSnapshot> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val api = client.service()
+    suspend fun fetchFullSnapshot(currentSnapshot: FinTrackSnapshot): Result<FinTrackSnapshot> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val existingSettings = currentSnapshot.settings
+                val api = apiProvider()
                 coroutineScope {
                     val dashboardDef = async { api.getDashboard() }
                     val ledgerDef = async { api.getLedger(from = "2020-01-01") }
-                    val trashDef = async { runCatching { api.getTrash() }.getOrDefault(emptyList()) }
+                    val trashDef = async { runSuspendCatching { api.getTrash() }.getOrNull() }
                     val cardsDef = async { api.getCreditCards() }
                     val debtsDef = async { api.getDebts() }
                     val goalsDef = async { api.getSavingsGoals() }
-                    val rulesDef = async { runCatching { api.getRules() }.getOrDefault(emptyList()) }
-                    val budgetsDef = async { runCatching { api.getBudgets() }.getOrDefault(emptyList()) }
-                    val bufferDef = async { runCatching { api.getForecastBuffer() }.getOrNull() }
-                    val payDef = async { runCatching { api.getPaySettings() }.getOrNull() }
-                    val interestDef = async { runCatching { api.getDebtInterest() }.getOrNull() }
+                    val rulesDef = async { runSuspendCatching { api.getRules() }.getOrNull() }
+                    val budgetsDef = async { runSuspendCatching { api.getBudgets() }.getOrNull() }
+                    val bufferDef = async { runSuspendCatching { api.getForecastBuffer() }.getOrNull() }
+                    val payDef = async { runSuspendCatching { api.getPaySettings() }.getOrNull() }
+                    val interestDef = async { runSuspendCatching { api.getDebtInterest() }.getOrNull() }
 
                     val dashboard = dashboardDef.await()
                     val ledger = ledgerDef.await()
-                    val trash = trashDef.await()
+                    val trashResult = trashDef.await()
                     val cards = cardsDef.await().map { it.toDomain() }
                     val debts = debtsDef.await().map { it.toDomain() }
                     val goals = goalsDef.await().map { it.toDomain() }
-                    val rules = rulesDef.await().map { it.toDomain() }
-                    val budgets = budgetsDef.await().map { CategoryBudget(it.category, it.monthlyLimit) }
-                    val buffer = bufferDef.await()?.buffer ?: 200.0
-                    val expectedPay = payDef.await()?.expectedPay
-                    val debtInterest = interestDef.await()?.enabled ?: true
+                    val rules = rulesDef.await()?.map { it.toDomain() } ?: currentSnapshot.rules
+                    val budgets = budgetsDef.await()?.map { CategoryBudget(it.category, it.monthlyLimit) }
+                        ?: currentSnapshot.budgets
+                    val buffer = bufferDef.await()?.buffer ?: existingSettings.forecastBuffer
+                    val payResponse = payDef.await()
+                    val expectedPayAmount = if (payResponse != null) {
+                        payResponse.expectedPay?.amount
+                    } else {
+                        existingSettings.expectedPayAmount
+                    }
+                    val expectedPayCadence = if (payResponse != null) {
+                        Recurrence.fromKey(payResponse.expectedPay?.cadence ?: "bi-weekly")
+                    } else {
+                        existingSettings.expectedPayCadence
+                    }
+                    val expectedPayNextDate = if (payResponse != null) {
+                        payResponse.expectedPay?.nextDate
+                    } else {
+                        existingSettings.expectedPayNextDate
+                    }
+                    val debtInterest = interestDef.await()?.enabled ?: existingSettings.debtInterestEnabled
 
                     val activeTx = ledger.rows.map { it.toDomain(isTrashed = false) }
-                    val trashedTx = trash.map { it.toDomain(isTrashed = true) }
+                    val trashedTx = trashResult?.map { it.toDomain(isTrashed = true) }
+                        ?: currentSnapshot.transactions.filter { it.deletedAt != null }
 
                     val checkingBal = dashboard.checkingAccount?.currentBalance
                         ?: dashboard.balancesSummary?.checking
@@ -131,9 +166,9 @@ class FinTrackBackendSync(
                         settings = FinTrackSettings(
                             checkingBalance = checkingBal,
                             forecastBuffer = buffer,
-                            expectedPayAmount = expectedPay?.amount,
-                            expectedPayCadence = Recurrence.fromKey(expectedPay?.cadence ?: "bi-weekly"),
-                            expectedPayNextDate = expectedPay?.nextDate,
+                            expectedPayAmount = expectedPayAmount,
+                            expectedPayCadence = expectedPayCadence,
+                            expectedPayNextDate = expectedPayNextDate,
                             debtInterestEnabled = debtInterest,
                             budgetWarningThresholdPercent = existingSettings.budgetWarningThresholdPercent,
                             budgetNotificationsEnabled = existingSettings.budgetNotificationsEnabled,
@@ -158,9 +193,9 @@ class FinTrackBackendSync(
     // --- Mutations ---
 
     suspend fun upsertTransaction(tx: Transaction, isNew: Boolean): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val api = client.service()
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val api = apiProvider()
                 val recKey = tx.recurrence.toApiKey()
                 val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
                 val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
@@ -193,35 +228,57 @@ class FinTrackBackendSync(
                         )
                     }
                 } else {
-                    api.updateExpense(
-                        id = tx.id,
-                        request = UpdateExpenseRequest(
-                            name = tx.name,
-                            amount = tx.amount,
-                            dueDate = tx.date,
-                            category = tx.category,
-                            isPaid = tx.isPaid,
-                            creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
-                            recurrence = recKey,
-                            notes = cleanNotes,
-                            tags = cleanTags
+                    if (tx.type == TransactionType.INCOME) {
+                        // TODO(verify backend): Confirm PUT /api/paycheques/{id} updates paycheque records
+                        api.updatePaycheque(
+                            id = tx.id,
+                            request = UpdatePaychequeRequest(
+                                name = tx.name,
+                                amount = tx.amount,
+                                paymentDate = tx.date,
+                                isPaid = tx.isPaid,
+                                recurrence = recKey,
+                                notes = cleanNotes,
+                                tags = cleanTags
+                            )
                         )
-                    )
+                    } else {
+                        api.updateExpense(
+                            id = tx.id,
+                            request = UpdateExpenseRequest(
+                                name = tx.name,
+                                amount = tx.amount,
+                                dueDate = tx.date,
+                                category = tx.category,
+                                isPaid = tx.isPaid,
+                                creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+                                recurrence = recKey,
+                                notes = cleanNotes,
+                                tags = cleanTags
+                            )
+                        )
+                    }
                 }
                 Unit
             }
         }
 
-    suspend fun markTransactionPaid(id: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().updateExpense(id, UpdateExpenseRequest(isPaid = true))
+    suspend fun markTransactionPaid(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
+            if (tx.type == TransactionType.INCOME) {
+                // TODO(verify backend): Confirm PUT /api/paycheques/{id} supports is_paid updates
+                api.updatePaycheque(tx.id, UpdatePaychequeRequest(isPaid = true))
+            } else {
+                api.updateExpense(tx.id, UpdateExpenseRequest(isPaid = true))
+            }
             Unit
         }
     }
 
-    suspend fun softDeleteTransaction(tx: Transaction): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val api = client.service()
+    suspend fun softDeleteTransaction(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
             val response = if (tx.type == TransactionType.INCOME) {
                 api.deletePaycheque(tx.id)
             } else {
@@ -233,32 +290,39 @@ class FinTrackBackendSync(
         }
     }
 
-    suspend fun restoreTransaction(id: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().restoreExpenses(RestoreExpensesRequest(ids = listOf(id)))
+    suspend fun restoreTransaction(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
+            val request = RestoreExpensesRequest(ids = listOf(tx.id))
+            if (tx.type == TransactionType.INCOME) {
+                // TODO(verify backend): Confirm POST /api/paycheques/restore restores soft-deleted paycheques
+                api.restorePaycheques(request)
+            } else {
+                api.restoreExpenses(request)
+            }
             Unit
         }
     }
 
-    suspend fun cancelSubscription(tx: Transaction): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun cancelSubscription(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
             val seriesKey = tx.recurringGroupId ?: tx.id
-            client.service().cancelSubscription(seriesKey)
+            apiProvider().cancelSubscription(seriesKey)
             Unit
         }
     }
 
-    suspend fun syncCheckingBalance(targetBalance: Double): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().updateChecking(UpdateCheckingRequest(balance = targetBalance))
+    suspend fun syncCheckingBalance(targetBalance: Double): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().updateChecking(UpdateCheckingRequest(balance = targetBalance))
             Unit
         }
     }
 
     suspend fun upsertCreditCard(card: CreditCard, isNew: Boolean): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val api = client.service()
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val api = apiProvider()
                 if (isNew) {
                     api.createCreditCard(
                         CreateCreditCardRequest(
@@ -285,17 +349,17 @@ class FinTrackBackendSync(
             }
         }
 
-    suspend fun payCreditCard(cardId: String, amount: Double): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().payCreditCard(cardId, PaymentAmountRequest(amount))
+    suspend fun payCreditCard(cardId: String, amount: Double): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().payCreditCard(cardId, PaymentAmountRequest(amount))
             Unit
         }
     }
 
     suspend fun reconcileAccount(accountId: String, targetBalance: Double): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                client.service().reconcileAccount(
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().reconcileAccount(
                     id = accountId,
                     request = ReconcileAccountRequest(actualBalance = targetBalance)
                 )
@@ -303,16 +367,16 @@ class FinTrackBackendSync(
             }
         }
 
-    suspend fun deleteCreditCard(cardId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.service().deleteCreditCard(cardId)
+    suspend fun deleteCreditCard(cardId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val resp = apiProvider().deleteCreditCard(cardId)
             if (!resp.isSuccessful) throw retrofit2.HttpException(resp)
         }
     }
 
-    suspend fun upsertDebt(debt: Debt, isNew: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val api = client.service()
+    suspend fun upsertDebt(debt: Debt, isNew: Boolean): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
             val freqKey = debt.paymentFrequency.toApiKey().takeIf { it != "none" } ?: "monthly"
             if (isNew) {
                 api.createDebt(
@@ -343,31 +407,31 @@ class FinTrackBackendSync(
         }
     }
 
-    suspend fun payDebt(debtId: String, amount: Double): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().payDebt(debtId, PaymentAmountRequest(amount))
+    suspend fun payDebt(debtId: String, amount: Double): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().payDebt(debtId, PaymentAmountRequest(amount))
             Unit
         }
     }
 
-    suspend fun deleteDebt(debtId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.service().deleteDebt(debtId)
+    suspend fun deleteDebt(debtId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val resp = apiProvider().deleteDebt(debtId)
             if (!resp.isSuccessful) throw retrofit2.HttpException(resp)
         }
     }
 
-    suspend fun toggleDebtInterest(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().setDebtInterest(DebtInterestSettingDto(enabled))
+    suspend fun toggleDebtInterest(enabled: Boolean): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().setDebtInterest(DebtInterestSettingDto(enabled))
             Unit
         }
     }
 
     suspend fun upsertSavingsGoal(goal: SavingsGoal, isNew: Boolean): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val api = client.service()
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val api = apiProvider()
                 if (isNew) {
                     api.createSavingsGoal(
                         CreateSavingsGoalRequest(
@@ -397,31 +461,31 @@ class FinTrackBackendSync(
         }
 
     suspend fun contributeToGoal(goalId: String, amount: Double): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                client.service().contributeToSavingsGoal(goalId, PaymentAmountRequest(amount))
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().contributeToSavingsGoal(goalId, PaymentAmountRequest(amount))
                 Unit
             }
         }
 
-    suspend fun deleteSavingsGoal(goalId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.service().deleteSavingsGoal(goalId)
+    suspend fun deleteSavingsGoal(goalId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val resp = apiProvider().deleteSavingsGoal(goalId)
             if (!resp.isSuccessful) throw retrofit2.HttpException(resp)
         }
     }
 
     suspend fun saveBudget(category: String, limit: Double): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                client.service().setBudget(category, SetBudgetRequest(monthlyLimit = limit))
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().setBudget(category, SetBudgetRequest(monthlyLimit = limit))
                 Unit
             }
         }
 
-    suspend fun deleteBudget(category: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.service().deleteBudget(category)
+    suspend fun deleteBudget(category: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val resp = apiProvider().deleteBudget(category)
             if (!resp.isSuccessful) throw retrofit2.HttpException(resp)
         }
     }
@@ -430,9 +494,9 @@ class FinTrackBackendSync(
         rule: CategoryRule,
         creditCards: List<CreditCard>,
         isNew: Boolean
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val api = client.service()
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
             val matchedCardId = rule.accountName?.let { name ->
                 creditCards.firstOrNull { it.name.equals(name, ignoreCase = true) }?.id
             }
@@ -450,16 +514,16 @@ class FinTrackBackendSync(
         }
     }
 
-    suspend fun deleteRule(ruleId: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val resp = client.service().deleteRule(ruleId)
+    suspend fun deleteRule(ruleId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val resp = apiProvider().deleteRule(ruleId)
             if (!resp.isSuccessful) throw retrofit2.HttpException(resp)
         }
     }
 
-    suspend fun updateForecastBuffer(buffer: Double): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.service().setForecastBuffer(SetForecastBufferRequest(buffer))
+    suspend fun updateForecastBuffer(buffer: Double): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().setForecastBuffer(SetForecastBufferRequest(buffer))
             Unit
         }
     }
@@ -468,9 +532,9 @@ class FinTrackBackendSync(
         amount: Double?,
         cadence: Recurrence,
         nextDate: String?
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val api = client.service()
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val api = apiProvider()
             if (amount == null || nextDate.isNullOrBlank()) {
                 val resp = api.clearExpectedPay()
                 if (!resp.isSuccessful && resp.code() != 404) throw retrofit2.HttpException(resp)
@@ -495,19 +559,19 @@ class FinTrackBackendSync(
     // --- Backend Gemini AI ---
 
     suspend fun categorizeExpense(name: String): Result<CategorizeExpenseResponse> =
-        withContext(Dispatchers.IO) {
-            runCatching { client.service().categorizeExpense(CategorizeExpenseRequest(name)) }
+        withContext(ioDispatcher) {
+            runSuspendCatching { apiProvider().categorizeExpense(CategorizeExpenseRequest(name)) }
         }
 
     suspend fun askAdvisor(
         message: String,
         history: List<AdvisorMessage>
-    ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<String> = withContext(ioDispatcher) {
+        runSuspendCatching {
             val dtoHistory = history.takeLast(8).map {
                 ChatMessageDto(role = if (it.isUser) "user" else "model", text = it.text)
             }
-            val resp = client.service().chatAdvisor(
+            val resp = apiProvider().chatAdvisor(
                 ChatAdvisorRequest(message = message, history = dtoHistory)
             )
             resp.reply.ifBlank { "No response returned by advisor." }
@@ -515,9 +579,9 @@ class FinTrackBackendSync(
     }
 
     suspend fun fetchFinancialAdvice(force: Boolean = false): Result<FinancialAdviceCardData> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val raw = client.service().getFinancialAdvice(FinancialAdviceRequest(force = force))
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val raw = apiProvider().getFinancialAdvice(FinancialAdviceRequest(force = force))
                 parseAdviceElement(raw)
             }
         }

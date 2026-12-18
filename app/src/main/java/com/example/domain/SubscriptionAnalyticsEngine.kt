@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.data.model.Recurrence
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlin.math.max
@@ -65,6 +66,7 @@ object SubscriptionAnalyticsEngine {
         val activeOnly = recurringExpenses.filter {
             it.deletedAt == null &&
                 it.type == TransactionType.EXPENSE &&
+                !it.isAdjustment() &&
                 it.recurrence != Recurrence.NONE
         }
 

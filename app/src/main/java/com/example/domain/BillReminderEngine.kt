@@ -4,6 +4,7 @@ import com.example.data.model.CreditCard
 import com.example.data.model.Recurrence
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -72,7 +73,7 @@ object BillReminderEngine {
         today: LocalDate = FormatUtils.torontoToday()
     ): List<PaymentReminder> {
         val windowDays = leadDays.coerceIn(1, 30)
-        val activeTx = transactions.filter { it.deletedAt == null && it.type == TransactionType.EXPENSE }
+        val activeTx = transactions.filter { it.deletedAt == null && it.type == TransactionType.EXPENSE && !it.isAdjustment() }
         val reminders = mutableListOf<PaymentReminder>()
         val coveredSeriesKeys = mutableSetOf<String>()
 

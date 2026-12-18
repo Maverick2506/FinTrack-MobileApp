@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.data.model.AccountType
 import com.example.data.model.AllocationMode
 import com.example.data.model.AppThemePreset
@@ -21,52 +22,123 @@ import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.FormatUtils
 import com.example.domain.NetWorthEngine
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.round
 
-class FinTrackRepository(context: Context) {
+@OptIn(ExperimentalCoroutinesApi::class)
+class FinTrackRepository internal constructor(
+    private val storeFile: File,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1),
+    private val onPersistError: (Throwable) -> Unit = { error ->
+        Log.e("FinTrackRepository", "Failed to persist FinTrack snapshot", error)
+    }
+) {
 
-    private val storeFile = File(context.filesDir, "fintrack_store_v1.json")
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    constructor(context: Context) : this(
+        storeFile = File(context.filesDir, "fintrack_store_v1.json")
+    )
+
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = false
         encodeDefaults = true
     }
 
+    private val persistVersion = AtomicLong(0L)
+    private val flushedVersion = MutableStateFlow(0L)
+    private val persistChannel = Channel<Pair<Long, FinTrackSnapshot>>(Channel.CONFLATED)
+
     private val _snapshot = MutableStateFlow(loadFromDisk())
     val snapshot: StateFlow<FinTrackSnapshot> = _snapshot.asStateFlow()
 
-    private fun loadFromDisk(): FinTrackSnapshot {
-        return runCatching {
-            if (storeFile.exists()) {
-                json.decodeFromString<FinTrackSnapshot>(storeFile.readText())
-            } else {
-                FinTrackSnapshot()
+    init {
+        ioScope.launch {
+            for ((version, next) in persistChannel) {
+                writeSnapshotAtomically(next)
+                flushedVersion.value = version
             }
-        }.getOrElse { FinTrackSnapshot() }
+        }
+    }
+
+    private fun loadFromDisk(): FinTrackSnapshot {
+        if (!storeFile.exists()) return FinTrackSnapshot()
+        return runCatching {
+            json.decodeFromString<FinTrackSnapshot>(storeFile.readText())
+        }.getOrElse { error ->
+            onPersistError(error)
+            backupCorruptStoreFile()
+            FinTrackSnapshot()
+        }
+    }
+
+    private fun backupCorruptStoreFile() {
+        runCatching {
+            val backupName = "fintrack_store_v1.corrupt-${System.currentTimeMillis()}.json"
+            val backupFile = File(storeFile.parentFile, backupName)
+            try {
+                Files.move(
+                    storeFile.toPath(),
+                    backupFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: Exception) {
+                storeFile.renameTo(backupFile)
+            }
+        }.onFailure { onPersistError(it) }
+    }
+
+    private fun writeSnapshotAtomically(next: FinTrackSnapshot) {
+        runCatching {
+            storeFile.parentFile?.mkdirs()
+            val tmp = File(storeFile.parentFile, "fintrack_store_v1.tmp")
+            tmp.writeText(json.encodeToString(next))
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    storeFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(),
+                    storeFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        }.onFailure { onPersistError(it) }
     }
 
     private fun persist(next: FinTrackSnapshot) {
-        ioScope.launch {
-            runCatching {
-                val tmp = File(storeFile.parentFile, "fintrack_store_v1.tmp")
-                tmp.writeText(json.encodeToString(next))
-                tmp.renameTo(storeFile)
-            }
-        }
+        val version = persistVersion.incrementAndGet()
+        persistChannel.trySend(version to next)
+    }
+
+    internal suspend fun awaitPersisted() {
+        val target = persistVersion.get()
+        flushedVersion.first { it >= target }
     }
 
     private fun mutate(transform: (FinTrackSnapshot) -> FinTrackSnapshot) {
@@ -78,32 +150,75 @@ class FinTrackRepository(context: Context) {
     }
 
     fun replaceSnapshot(next: FinTrackSnapshot) {
-        _snapshot.value = next
-        persist(next)
+        mutate { next }
+    }
+
+    /**
+     * Atomically applies a fetched remote snapshot while preserving all device-local settings
+     * from the latest in-memory state.
+     */
+    fun mergeRemoteSnapshot(remote: FinTrackSnapshot) {
+        mutate { current ->
+            val local = current.settings
+            remote.copy(
+                settings = remote.settings.copy(
+                    budgetWarningThresholdPercent = local.budgetWarningThresholdPercent,
+                    budgetNotificationsEnabled = local.budgetNotificationsEnabled,
+                    billRemindersEnabled = local.billRemindersEnabled,
+                    billReminderLeadDays = local.billReminderLeadDays,
+                    recentQuickAdds = local.recentQuickAdds,
+                    allocationRules = local.allocationRules,
+                    autoAllocateIncomeEnabled = local.autoAllocateIncomeEnabled,
+                    investmentAccounts = local.investmentAccounts,
+                    netWorthHistory = local.netWorthHistory,
+                    paychequeRolloverEnabled = local.paychequeRolloverEnabled,
+                    paychequeNeedsPercent = local.paychequeNeedsPercent,
+                    paychequeWantsPercent = local.paychequeWantsPercent,
+                    paychequeSavingsPercent = local.paychequeSavingsPercent,
+                    appTheme = local.appTheme
+                )
+            )
+        }
     }
 
     private fun roundCents(v: Double): Double = round(v * 100.0) / 100.0
+
+    private data class BalanceState(
+        val checking: Double,
+        val cards: List<CreditCard>,
+        val goals: List<SavingsGoal>,
+        val debts: List<Debt>
+    )
+
+    private fun FinTrackSnapshot.toBalanceState(): BalanceState = BalanceState(
+        checking = settings.checkingBalance,
+        cards = creditCards,
+        goals = savingsGoals,
+        debts = debts
+    )
+
+    private fun FinTrackSnapshot.withBalances(balances: BalanceState): FinTrackSnapshot = copy(
+        creditCards = balances.cards,
+        savingsGoals = balances.goals,
+        debts = balances.debts,
+        settings = settings.copy(checkingBalance = roundCents(balances.checking))
+    )
 
     // --- Transactions ---
 
     fun upsertTransaction(tx: Transaction, isNew: Boolean) {
         mutate { state ->
             val previous = state.transactions.firstOrNull { it.id == tx.id }
-            var checking = state.settings.checkingBalance
-            var cards = state.creditCards
+            var balances = state.toBalanceState()
 
             // Reverse previous balance impact if editing a paid transaction
             if (!isNew && previous != null && previous.isPaid && previous.deletedAt == null) {
-                val (c, updatedCards) = applyBalanceDelta(checking, cards, previous, reverse = true)
-                checking = c
-                cards = updatedCards
+                balances = applyBalanceDelta(balances, previous, reverse = true)
             }
 
             // Apply new balance impact if paid
             if (tx.isPaid && tx.deletedAt == null) {
-                val (c, updatedCards) = applyBalanceDelta(checking, cards, tx, reverse = false)
-                checking = c
-                cards = updatedCards
+                balances = applyBalanceDelta(balances, tx, reverse = false)
             }
 
             val nextTransactions = if (isNew) {
@@ -112,27 +227,16 @@ class FinTrackRepository(context: Context) {
                 state.transactions.map { if (it.id == tx.id) tx else it }
             }
 
-            state.copy(
-                transactions = nextTransactions,
-                creditCards = cards,
-                settings = state.settings.copy(checkingBalance = roundCents(checking))
-            )
+            state.withBalances(balances).copy(transactions = nextTransactions)
         }
     }
 
     fun markTransactionPaid(id: String) {
         mutate { state ->
             val target = state.transactions.firstOrNull { it.id == id && !it.isPaid } ?: return@mutate state
-            val (checking, cards) = applyBalanceDelta(
-                state.settings.checkingBalance,
-                state.creditCards,
-                target,
-                reverse = false
-            )
-            state.copy(
-                transactions = state.transactions.map { if (it.id == id) it.copy(isPaid = true) else it },
-                creditCards = cards,
-                settings = state.settings.copy(checkingBalance = roundCents(checking))
+            val balances = applyBalanceDelta(state.toBalanceState(), target, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = state.transactions.map { if (it.id == id) it.copy(isPaid = true) else it }
             )
         }
     }
@@ -141,15 +245,13 @@ class FinTrackRepository(context: Context) {
         val now = System.currentTimeMillis()
         mutate { state ->
             val target = state.transactions.firstOrNull { it.id == id && it.deletedAt == null } ?: return@mutate state
-            val (checking, cards) = if (target.isPaid) {
-                applyBalanceDelta(state.settings.checkingBalance, state.creditCards, target, reverse = true)
+            val balances = if (target.isPaid) {
+                applyBalanceDelta(state.toBalanceState(), target, reverse = true)
             } else {
-                state.settings.checkingBalance to state.creditCards
+                state.toBalanceState()
             }
-            state.copy(
-                transactions = state.transactions.map { if (it.id == id) it.copy(deletedAt = now) else it },
-                creditCards = cards,
-                settings = state.settings.copy(checkingBalance = roundCents(checking))
+            state.withBalances(balances).copy(
+                transactions = state.transactions.map { if (it.id == id) it.copy(deletedAt = now) else it }
             )
         }
     }
@@ -157,15 +259,13 @@ class FinTrackRepository(context: Context) {
     fun restoreTransaction(id: String) {
         mutate { state ->
             val target = state.transactions.firstOrNull { it.id == id && it.deletedAt != null } ?: return@mutate state
-            val (checking, cards) = if (target.isPaid) {
-                applyBalanceDelta(state.settings.checkingBalance, state.creditCards, target, reverse = false)
+            val balances = if (target.isPaid) {
+                applyBalanceDelta(state.toBalanceState(), target, reverse = false)
             } else {
-                state.settings.checkingBalance to state.creditCards
+                state.toBalanceState()
             }
-            state.copy(
-                transactions = state.transactions.map { if (it.id == id) it.copy(deletedAt = null) else it },
-                creditCards = cards,
-                settings = state.settings.copy(checkingBalance = roundCents(checking))
+            state.withBalances(balances).copy(
+                transactions = state.transactions.map { if (it.id == id) it.copy(deletedAt = null) else it }
             )
         }
     }
@@ -208,11 +308,11 @@ class FinTrackRepository(context: Context) {
     fun syncCheckingBalance(targetBalance: Double) {
         mutate { state ->
             val diff = roundCents(targetBalance - state.settings.checkingBalance)
-            if (kotlin.math.abs(diff) < 0.005) return@mutate state
+            if (abs(diff) < 0.005) return@mutate state
             val adjustment = Transaction(
                 id = UUID.randomUUID().toString(),
                 name = "Statement Balance Adjustment",
-                amount = kotlin.math.abs(diff),
+                amount = abs(diff),
                 type = if (diff > 0) TransactionType.INCOME else TransactionType.EXPENSE,
                 category = "Adjustment",
                 date = FormatUtils.torontoTodayStr(),
@@ -221,9 +321,9 @@ class FinTrackRepository(context: Context) {
                 accountType = AccountType.CHECKING,
                 isPaid = true
             )
-            state.copy(
-                transactions = listOf(adjustment) + state.transactions,
-                settings = state.settings.copy(checkingBalance = roundCents(targetBalance))
+            val balances = applyBalanceDelta(state.toBalanceState(), adjustment, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = listOf(adjustment) + state.transactions
             )
         }
     }
@@ -261,15 +361,9 @@ class FinTrackRepository(context: Context) {
                 toAccountName = card.name,
                 isPaid = true
             )
-            state.copy(
-                transactions = listOf(tx) + state.transactions,
-                creditCards = state.creditCards.map {
-                    if (it.id == cardId) it.copy(currentBalance = roundCents(max(0.0, it.currentBalance - payAmt)))
-                    else it
-                },
-                settings = state.settings.copy(
-                    checkingBalance = roundCents(state.settings.checkingBalance - payAmt)
-                )
+            val balances = applyBalanceDelta(state.toBalanceState(), tx, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = listOf(tx) + state.transactions
             )
         }
     }
@@ -277,25 +371,41 @@ class FinTrackRepository(context: Context) {
     fun syncCreditCardBalance(cardId: String, targetBalance: Double) {
         mutate { state ->
             val card = state.creditCards.firstOrNull { it.id == cardId } ?: return@mutate state
-            val diff = roundCents(targetBalance - card.currentBalance)
-            if (kotlin.math.abs(diff) < 0.005) return@mutate state
-            val adjustment = Transaction(
-                id = UUID.randomUUID().toString(),
-                name = "${card.name} Statement Sync",
-                amount = diff,
-                type = TransactionType.EXPENSE,
-                category = "Adjustment",
-                date = FormatUtils.torontoTodayStr(),
-                accountId = card.id,
-                accountName = card.name,
-                accountType = AccountType.CREDIT_CARD,
-                isPaid = true
-            )
-            state.copy(
-                transactions = listOf(adjustment) + state.transactions,
-                creditCards = state.creditCards.map {
-                    if (it.id == cardId) it.copy(currentBalance = roundCents(max(0.0, targetBalance))) else it
-                }
+            val cleanTarget = roundCents(targetBalance)
+            val diff = roundCents(cleanTarget - card.currentBalance)
+            if (abs(diff) < 0.005) return@mutate state
+            val adjustment = if (diff > 0) {
+                Transaction(
+                    id = UUID.randomUUID().toString(),
+                    name = "${card.name} Statement Sync",
+                    amount = abs(diff),
+                    type = TransactionType.EXPENSE,
+                    category = "Adjustment",
+                    date = FormatUtils.torontoTodayStr(),
+                    accountId = card.id,
+                    accountName = card.name,
+                    accountType = AccountType.CREDIT_CARD,
+                    isPaid = true
+                )
+            } else {
+                Transaction(
+                    id = UUID.randomUUID().toString(),
+                    name = "${card.name} Statement Sync",
+                    amount = abs(diff),
+                    type = TransactionType.TRANSFER,
+                    category = "Adjustment",
+                    date = FormatUtils.torontoTodayStr(),
+                    accountId = card.id,
+                    accountName = card.name,
+                    accountType = AccountType.CREDIT_CARD,
+                    toAccountId = card.id,
+                    toAccountName = card.name,
+                    isPaid = true
+                )
+            }
+            val balances = applyBalanceDelta(state.toBalanceState(), adjustment, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = listOf(adjustment) + state.transactions
             )
         }
     }
@@ -325,12 +435,11 @@ class FinTrackRepository(context: Context) {
         mutate { state ->
             val debt = state.debts.firstOrNull { it.id == debtId } ?: return@mutate state
             val payAmt = roundCents(amount)
-            val newRemaining = roundCents(max(0.0, debt.totalRemaining - payAmt))
             val tx = Transaction(
                 id = UUID.randomUUID().toString(),
                 name = "${debt.name} Payment",
                 amount = payAmt,
-                type = TransactionType.EXPENSE,
+                type = TransactionType.TRANSFER,
                 category = "Debt",
                 date = FormatUtils.torontoTodayStr(),
                 accountId = "checking",
@@ -340,17 +449,9 @@ class FinTrackRepository(context: Context) {
                 toAccountName = debt.name,
                 isPaid = true
             )
-            state.copy(
-                transactions = listOf(tx) + state.transactions,
-                debts = state.debts.map {
-                    if (it.id == debtId) it.copy(
-                        totalRemaining = newRemaining,
-                        isActive = newRemaining > 0.0
-                    ) else it
-                },
-                settings = state.settings.copy(
-                    checkingBalance = roundCents(state.settings.checkingBalance - payAmt)
-                )
+            val balances = applyBalanceDelta(state.toBalanceState(), tx, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = listOf(tx) + state.transactions
             )
         }
     }
@@ -411,17 +512,9 @@ class FinTrackRepository(context: Context) {
                 toAccountName = goal.name,
                 isPaid = true
             )
-            state.copy(
-                transactions = listOf(tx) + state.transactions,
-                savingsGoals = state.savingsGoals.map {
-                    if (it.id == goalId) it.copy(
-                        currentAmount = roundCents(it.currentAmount + amt),
-                        contributedLast90Days = roundCents(it.contributedLast90Days + amt)
-                    ) else it
-                },
-                settings = state.settings.copy(
-                    checkingBalance = roundCents(state.settings.checkingBalance - amt)
-                )
+            val balances = applyBalanceDelta(state.toBalanceState(), tx, reverse = false)
+            state.withBalances(balances).copy(
+                transactions = listOf(tx) + state.transactions
             )
         }
     }
@@ -444,48 +537,33 @@ class FinTrackRepository(context: Context) {
             val today = FormatUtils.torontoTodayStr()
             val goalsById = state.savingsGoals.associateBy { it.id }
             val newTransactions = mutableListOf<Transaction>()
-            val addedPerGoal = mutableMapOf<String, Double>()
-            var totalDeducted = 0.0
+            var balances = state.toBalanceState()
 
             for ((goalId, rawAmount) in valid) {
                 val goal = goalsById[goalId] ?: continue
                 val amt = roundCents(rawAmount)
                 if (amt <= 0.0) continue
-                totalDeducted = roundCents(totalDeducted + amt)
-                addedPerGoal[goalId] = roundCents((addedPerGoal[goalId] ?: 0.0) + amt)
-                newTransactions.add(
-                    Transaction(
-                        id = UUID.randomUUID().toString(),
-                        name = "$notePrefix → ${goal.name}",
-                        amount = amt,
-                        type = TransactionType.TRANSFER,
-                        category = "Savings Transfer",
-                        date = today,
-                        accountId = "checking",
-                        accountName = "Primary Checking",
-                        accountType = AccountType.CHECKING,
-                        toAccountId = goal.id,
-                        toAccountName = goal.name,
-                        isPaid = true
-                    )
+                val tx = Transaction(
+                    id = UUID.randomUUID().toString(),
+                    name = "$notePrefix → ${goal.name}",
+                    amount = amt,
+                    type = TransactionType.TRANSFER,
+                    category = "Savings Transfer",
+                    date = today,
+                    accountId = "checking",
+                    accountName = "Primary Checking",
+                    accountType = AccountType.CHECKING,
+                    toAccountId = goal.id,
+                    toAccountName = goal.name,
+                    isPaid = true
                 )
+                newTransactions.add(tx)
+                balances = applyBalanceDelta(balances, tx, reverse = false)
             }
 
             if (newTransactions.isEmpty()) return@mutate state
-            state.copy(
-                transactions = newTransactions + state.transactions,
-                savingsGoals = state.savingsGoals.map { goal ->
-                    val addAmt = addedPerGoal[goal.id] ?: 0.0
-                    if (addAmt > 0.0) {
-                        goal.copy(
-                            currentAmount = roundCents(goal.currentAmount + addAmt),
-                            contributedLast90Days = roundCents(goal.contributedLast90Days + addAmt)
-                        )
-                    } else goal
-                },
-                settings = state.settings.copy(
-                    checkingBalance = roundCents(state.settings.checkingBalance - totalDeducted)
-                )
+            state.withBalances(balances).copy(
+                transactions = newTransactions + state.transactions
             )
         }
     }
@@ -1013,14 +1091,15 @@ class FinTrackRepository(context: Context) {
     }
 
     private fun applyBalanceDelta(
-        checking: Double,
-        cards: List<CreditCard>,
+        balances: BalanceState,
         tx: Transaction,
         reverse: Boolean
-    ): Pair<Double, List<CreditCard>> {
+    ): BalanceState {
         val sign = if (reverse) -1.0 else 1.0
-        var nextChecking = checking
-        var nextCards = cards
+        var nextChecking = balances.checking
+        var nextCards = balances.cards
+        var nextGoals = balances.goals
+        var nextDebts = balances.debts
 
         when (tx.type) {
             TransactionType.INCOME -> {
@@ -1032,9 +1111,9 @@ class FinTrackRepository(context: Context) {
                 if (tx.accountType == AccountType.CHECKING) {
                     nextChecking -= sign * tx.amount
                 } else if (tx.accountType == AccountType.CREDIT_CARD) {
-                    nextCards = cards.map { card ->
+                    nextCards = nextCards.map { card ->
                         if (card.id == tx.accountId) {
-                            card.copy(currentBalance = roundCents(max(0.0, card.currentBalance + sign * tx.amount)))
+                            card.copy(currentBalance = roundCents(card.currentBalance + sign * tx.amount))
                         } else card
                     }
                 }
@@ -1043,8 +1122,38 @@ class FinTrackRepository(context: Context) {
                 if (tx.accountType == AccountType.CHECKING) {
                     nextChecking -= sign * tx.amount
                 }
+                val destId = tx.toAccountId
+                if (destId != null) {
+                    nextCards = nextCards.map { card ->
+                        if (card.id == destId) {
+                            card.copy(currentBalance = roundCents(card.currentBalance - sign * tx.amount))
+                        } else card
+                    }
+                    nextGoals = nextGoals.map { goal ->
+                        if (goal.id == destId) {
+                            goal.copy(
+                                currentAmount = roundCents(goal.currentAmount + sign * tx.amount),
+                                contributedLast90Days = roundCents(goal.contributedLast90Days + sign * tx.amount)
+                            )
+                        } else goal
+                    }
+                    nextDebts = nextDebts.map { debt ->
+                        if (debt.id == destId) {
+                            val nextRemaining = roundCents(debt.totalRemaining - sign * tx.amount)
+                            debt.copy(
+                                totalRemaining = nextRemaining,
+                                isActive = nextRemaining > 0.0
+                            )
+                        } else debt
+                    }
+                }
             }
         }
-        return roundCents(nextChecking) to nextCards
+        return BalanceState(
+            checking = roundCents(nextChecking),
+            cards = nextCards,
+            goals = nextGoals,
+            debts = nextDebts
+        )
     }
 }

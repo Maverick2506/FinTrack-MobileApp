@@ -47,8 +47,9 @@ object BiometricAuthManager {
         return when (manager.canAuthenticate(allowedAuthenticators())) {
             BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.READY
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NONE_ENROLLED
-            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
-            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> BiometricAvailability.NO_HARDWARE
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> BiometricAvailability.NO_HARDWARE
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> BiometricAvailability.UNAVAILABLE
             else -> BiometricAvailability.UNAVAILABLE
         }
     }

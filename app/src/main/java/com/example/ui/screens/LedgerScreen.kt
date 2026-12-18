@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import com.example.domain.Categories
 import com.example.domain.FormatUtils
 import com.example.ui.components.BudgetWarningBanner
@@ -194,8 +195,8 @@ fun LedgerScreen(
         selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
     }
 
-    val clearedIncome = filtered.filter { it.type == TransactionType.INCOME && it.isPaid }.sumOf { it.amount }
-    val clearedExpense = filtered.filter { it.type == TransactionType.EXPENSE && it.isPaid }.sumOf { it.amount }
+    val clearedIncome = filtered.filter { it.type == TransactionType.INCOME && it.isPaid && !it.isAdjustment() }.sumOf { it.amount }
+    val clearedExpense = filtered.filter { it.type == TransactionType.EXPENSE && it.isPaid && !it.isAdjustment() }.sumOf { it.amount }
     val clearedNet = clearedIncome - clearedExpense
 
     val upcomingRows = remember(filtered, todayStr) {
@@ -515,7 +516,7 @@ fun LedgerScreen(
             }
         } else {
             items(mainDayGroups, key = { it.key }) { (dateStr, dayRows) ->
-                val dayNet = dayRows.sumOf { tx ->
+                val dayNet = dayRows.filterNot { it.isAdjustment() }.sumOf { tx ->
                     when (tx.type) {
                         TransactionType.INCOME -> tx.amount
                         TransactionType.EXPENSE -> -tx.amount

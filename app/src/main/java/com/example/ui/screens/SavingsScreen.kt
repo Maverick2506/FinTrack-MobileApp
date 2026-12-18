@@ -68,6 +68,7 @@ import com.example.data.model.AllocationMode
 import com.example.data.model.RegisteredAccountType
 import com.example.data.model.SavingsAllocationRule
 import com.example.data.model.SavingsGoal
+import com.example.ui.components.DatePickerField
 import com.example.domain.FormatUtils
 import com.example.domain.PacingStatus
 import com.example.domain.SavingsMilestoneEngine
@@ -686,12 +687,13 @@ private fun SavingsGoalEditorDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                OutlinedTextField(
+                DatePickerField(
                     value = targetDate,
                     onValueChange = { targetDate = it },
-                    label = { Text("Target Date (YYYY-MM-DD, optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Target Date (optional)",
+                    allowBlank = true,
+                    inputTestTag = "savings_target_date_input",
+                    pickerButtonTestTag = "savings_target_date_picker_button"
                 )
                 Text("Registered Account Type (optional)", style = MaterialTheme.typography.labelMedium, color = Zinc400)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

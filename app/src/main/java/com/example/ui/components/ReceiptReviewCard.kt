@@ -70,6 +70,7 @@ import com.example.ui.theme.Zinc400
 import com.example.ui.theme.Zinc500
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc950
+import java.time.LocalDate
 
 /**
  * Editable confirmation form populated from on-device OCR extraction before saving to the ledger.
@@ -104,7 +105,7 @@ fun ReceiptReviewForm(
     var showRawText by remember { mutableStateOf(false) }
 
     val amountVal = amountText.toDoubleOrNull()
-    val validDate = FormatUtils.parseDateOrNull(dateText.trim()) != null
+    val validDate = runCatching { LocalDate.parse(dateText.trim()) }.isSuccess
     val canSave = merchant.isNotBlank() && amountVal != null && amountVal > 0.0 && validDate
 
     val (confFg, confBg, confBrd) = when (parsed.confidence) {
@@ -211,32 +212,28 @@ fun ReceiptReviewForm(
                             .testTag("receipt_merchant_input")
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = amountText,
-                            onValueChange = { next ->
-                                if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                                    amountText = next
-                                }
-                            },
-                            label = { Text("Total ($)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("receipt_amount_input")
-                        )
-                        OutlinedTextField(
-                            value = dateText,
-                            onValueChange = { dateText = it },
-                            label = { Text("Date (YYYY-MM-DD)") },
-                            singleLine = true,
-                            isError = !validDate,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("receipt_date_input")
-                        )
-                    }
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { next ->
+                            if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                amountText = next
+                            }
+                        },
+                        label = { Text("Total ($)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("receipt_amount_input")
+                    )
+
+                    DatePickerField(
+                        value = dateText,
+                        onValueChange = { dateText = it },
+                        label = "Date",
+                        inputTestTag = "receipt_date_input",
+                        pickerButtonTestTag = "receipt_date_picker_button"
+                    )
 
                     Text("Category", style = MaterialTheme.typography.labelMedium, color = Zinc400)
                     FlowRow(

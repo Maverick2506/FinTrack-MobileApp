@@ -18,22 +18,62 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureAuthStore(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val tokenLock = Any()
+
+    @Volatile
+    private var cachedToken: String? = null
+
+    @Volatile
+    private var tokenLoaded: Boolean = false
 
     fun getToken(): String? {
-        val raw = prefs.getString(KEY_ENC_TOKEN, null) ?: return null
-        return decrypt(raw)
+        if (tokenLoaded) return cachedToken
+        synchronized(tokenLock) {
+            if (!tokenLoaded) {
+                val raw = prefs.getString(KEY_ENC_TOKEN, null)
+                cachedToken = raw?.let { decrypt(it) }
+                tokenLoaded = true
+            }
+            return cachedToken
+        }
     }
 
     fun saveToken(token: String) {
-        val encrypted = encrypt(token) ?: return
-        prefs.edit()
-            .putString(KEY_ENC_TOKEN, encrypted)
-            .putBoolean(KEY_OFFLINE_BYPASS, false)
-            .apply()
+        synchronized(tokenLock) {
+            val encrypted = encrypt(token) ?: return
+            prefs.edit()
+                .putString(KEY_ENC_TOKEN, encrypted)
+                .putBoolean(KEY_OFFLINE_BYPASS, false)
+                .apply()
+            cachedToken = token
+            tokenLoaded = true
+        }
     }
 
     fun clearToken() {
-        prefs.edit().remove(KEY_ENC_TOKEN).apply()
+        synchronized(tokenLock) {
+            prefs.edit().remove(KEY_ENC_TOKEN).apply()
+            cachedToken = null
+            tokenLoaded = true
+        }
+    }
+
+    /**
+     * Clears the stored token only if it still equals [expectedToken], preventing an older
+     * in-flight 401 response from wiping a newly saved session token.
+     */
+    fun clearTokenIfMatches(expectedToken: String): Boolean {
+        synchronized(tokenLock) {
+            if (!tokenLoaded) {
+                val raw = prefs.getString(KEY_ENC_TOKEN, null)
+                cachedToken = raw?.let { decrypt(it) }
+                tokenLoaded = true
+            }
+            if (cachedToken != expectedToken) return false
+            prefs.edit().remove(KEY_ENC_TOKEN).apply()
+            cachedToken = null
+            return true
+        }
     }
 
     fun isOfflineModeSelected(): Boolean = prefs.getBoolean(KEY_OFFLINE_BYPASS, false)

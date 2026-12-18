@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.fintrack.vkmqrx"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
         buildConfigField(
             "String",
             "DEFAULT_API_BASE_URL",
@@ -21,7 +21,16 @@ android {
         )
     }
 
+    // Do not remove or modify these signingConfigs. They are necessary for building, installing,
+    // and updating Android apps in AI Studio.
     signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+            storeFile = file(keystorePath)
+            storePassword = System.getenv("STORE_PASSWORD")
+            keyAlias = "upload"
+            keyPassword = System.getenv("KEY_PASSWORD")
+        }
         create("debugConfig") {
             storeFile = file("${rootDir}/debug.keystore")
             storePassword = "android"
@@ -31,15 +40,21 @@ android {
     }
 
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
-        }
         release {
-            isMinifyEnabled = false
+            isCrunchPngs = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
+            // AI Studio.
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
+            // AI Studio.
             signingConfig = signingConfigs.getByName("debugConfig")
         }
     }
@@ -81,4 +96,7 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }

@@ -71,6 +71,7 @@ import com.example.domain.Categories
 import com.example.domain.FormatUtils
 import com.example.domain.SubscriptionAnalyticsEngine
 import com.example.ui.components.BillReminderSettingsCard
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MonthlySubscriptionCostCard
 import com.example.ui.components.PrimaryActionButton
@@ -527,7 +528,7 @@ private fun SubscriptionEditorDialog(
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
 
     val amountVal = amountText.toDoubleOrNull()
-    val validDate = FormatUtils.parseDateOrNull(dateText.trim()) != null
+    val validDate = runCatching { java.time.LocalDate.parse(dateText.trim()) }.isSuccess
     val canSave = name.isNotBlank() && amountVal != null && amountVal > 0.0 && validDate
 
     val monthlyNorm = (amountVal ?: 0.0) * recurrence.monthlyMultiplier
@@ -581,32 +582,28 @@ private fun SubscriptionEditorDialog(
                         .testTag("sub_editor_name_input")
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { next ->
-                            if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                                amountText = next
-                            }
-                        },
-                        label = { Text("Price ($)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("sub_editor_amount_input")
-                    )
-                    OutlinedTextField(
-                        value = dateText,
-                        onValueChange = { dateText = it },
-                        label = { Text("Renewal Date") },
-                        singleLine = true,
-                        isError = !validDate,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("sub_editor_date_input")
-                    )
-                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { next ->
+                        if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                            amountText = next
+                        }
+                    },
+                    label = { Text("Price ($)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sub_editor_amount_input")
+                )
+
+                DatePickerField(
+                    value = dateText,
+                    onValueChange = { dateText = it },
+                    label = "Renewal Date",
+                    inputTestTag = "sub_editor_date_input",
+                    pickerButtonTestTag = "sub_editor_date_picker_button"
+                )
 
                 Text("Billing Cycle", style = MaterialTheme.typography.labelMedium, color = Zinc400)
                 FlowRow(

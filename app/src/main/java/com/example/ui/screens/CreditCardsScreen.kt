@@ -52,6 +52,7 @@ import com.example.domain.FormatUtils
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
 import com.example.ui.components.CompactSummaryBar
+import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.FinTrackProgressBar
 import com.example.ui.components.MoneyText
@@ -87,7 +88,7 @@ fun CreditCardsScreen(
     var payingCard by remember { mutableStateOf<CreditCard?>(null) }
     var syncingCard by remember { mutableStateOf<CreditCard?>(null) }
 
-    val totalBalance = cards.sumOf { it.currentBalance }
+    val totalBalance = cards.sumOf { max(0.0, it.currentBalance) }
     val totalLimit = cards.sumOf { it.creditLimit }
     val totalAvailable = max(0.0, totalLimit - totalBalance)
     val utilization = if (totalLimit > 0.0) (totalBalance / totalLimit) * 100.0 else 0.0
@@ -165,8 +166,9 @@ fun CreditCardsScreen(
             }
         } else {
             items(cards, key = { it.id }) { card ->
-                val avail = max(0.0, card.creditLimit - card.currentBalance)
-                val util = if (card.creditLimit > 0.0) (card.currentBalance / card.creditLimit) * 100.0 else 0.0
+                val displayBalance = max(0.0, card.currentBalance)
+                val avail = max(0.0, card.creditLimit - displayBalance)
+                val util = if (card.creditLimit > 0.0) (displayBalance / card.creditLimit) * 100.0 else 0.0
                 val barColor = when {
                     util > 70.0 -> Rose400
                     util > 30.0 -> Amber400
@@ -259,7 +261,7 @@ fun CreditCardsScreen(
                             verticalAlignment = Alignment.Bottom
                         ) {
                             MoneyText(
-                                text = FormatUtils.formatCurrency(card.currentBalance),
+                                text = FormatUtils.formatCurrency(displayBalance),
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = Zinc100
                             )
@@ -318,22 +320,24 @@ fun CreditCardsScreen(
     }
 
     payingCard?.let { card ->
+        val displayBalance = max(0.0, card.currentBalance)
         AmountActionDialog(
             title = "Pay ${card.name}",
-            subtitle = "Current balance: ${FormatUtils.formatCurrency(card.currentBalance)}. Paid from Primary Checking.",
+            subtitle = "Current balance: ${FormatUtils.formatCurrency(displayBalance)}. Paid from Primary Checking.",
             confirmLabel = "Record Payment",
-            initialAmount = "%.2f".format(card.currentBalance),
+            initialAmount = "%.2f".format(displayBalance),
             onDismiss = { payingCard = null },
             onConfirm = { viewModel.payCreditCard(card.id, it) }
         )
     }
 
     syncingCard?.let { card ->
+        val displayBalance = max(0.0, card.currentBalance)
         AmountActionDialog(
             title = "Sync ${card.name}",
             subtitle = "Enter the balance shown on your card statement. FinTrack records an adjustment for the difference.",
             confirmLabel = "Sync Balance",
-            initialAmount = "%.2f".format(card.currentBalance),
+            initialAmount = "%.2f".format(displayBalance),
             allowZero = true,
             onDismiss = { syncingCard = null },
             onConfirm = { viewModel.syncCreditCard(card.id, it) }
@@ -389,23 +393,22 @@ private fun CreditCardEditorDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = dueDate,
-                        onValueChange = { dueDate = it },
-                        label = { Text("Due Date (YYYY-MM-DD)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.3f)
-                    )
-                    OutlinedTextField(
-                        value = aprText,
-                        onValueChange = { aprText = it },
-                        label = { Text("APR %") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(0.7f)
-                    )
-                }
+                OutlinedTextField(
+                    value = aprText,
+                    onValueChange = { aprText = it },
+                    label = { Text("APR %") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DatePickerField(
+                    value = dueDate,
+                    onValueChange = { dueDate = it },
+                    label = "Due Date (optional)",
+                    allowBlank = true,
+                    inputTestTag = "card_due_date_input",
+                    pickerButtonTestTag = "card_due_date_picker_button"
+                )
             }
         },
         confirmButton = {

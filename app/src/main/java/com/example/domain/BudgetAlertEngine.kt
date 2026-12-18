@@ -3,6 +3,7 @@ package com.example.domain
 import com.example.data.model.CategoryBudget
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.data.model.isAdjustment
 import java.time.YearMonth
 import kotlin.math.round
 
@@ -45,6 +46,7 @@ object BudgetAlertEngine {
             .filter {
                 it.deletedAt == null &&
                     it.type == TransactionType.EXPENSE &&
+                    !it.isAdjustment() &&
                     it.date.startsWith(ymPrefix)
             }
             .groupBy { it.category }

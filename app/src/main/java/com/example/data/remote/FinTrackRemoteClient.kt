@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -35,16 +36,18 @@ class FinTrackRemoteClient(
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val original = chain.request()
-            val token = authStore.getToken()
+            val isLoginRequest = original.url.encodedPath.endsWith("/auth/login")
+            val sentToken = if (!isLoginRequest) authStore.getToken()?.takeIf { it.isNotBlank() } else null
             val reqBuilder = original.newBuilder()
                 .header("Accept", "application/json")
-            if (!token.isNullOrBlank() && !original.url.encodedPath.endsWith("/auth/login")) {
-                reqBuilder.header("Authorization", "Bearer $token")
+            if (sentToken != null) {
+                reqBuilder.header("Authorization", "Bearer $sentToken")
             }
             val response = chain.proceed(reqBuilder.build())
-            if (response.code == 401 && !original.url.encodedPath.endsWith("/auth/login")) {
-                authStore.clearToken()
-                onSessionExpired()
+            if (response.code == 401 && sentToken != null && !isLoginRequest) {
+                if (authStore.clearTokenIfMatches(sentToken)) {
+                    onSessionExpired()
+                }
             }
             response
         }
@@ -80,6 +83,7 @@ class FinTrackRemoteClient(
     }
 
     fun formatError(throwable: Throwable): String {
+        if (throwable is CancellationException) return ""
         return when (throwable) {
             is HttpException -> {
                 val rawBody = runCatching { throwable.response()?.errorBody()?.string() }.getOrNull()

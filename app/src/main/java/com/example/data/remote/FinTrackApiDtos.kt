@@ -200,6 +200,18 @@ data class CreatePaychequeRequest(
     val clientRef: String? = null
 )
 
+// TODO(verify backend): Confirm PUT /api/paycheques/{id} request schema on backend
+@Serializable
+data class UpdatePaychequeRequest(
+    val name: String? = null,
+    val amount: Double? = null,
+    @SerialName("payment_date") val paymentDate: String? = null,
+    @SerialName("is_paid") val isPaid: Boolean? = null,
+    val recurrence: String? = null,
+    val notes: String? = null,
+    val tags: List<String>? = null
+)
+
 @Serializable
 data class RestoreExpensesRequest(
     val ids: List<String>

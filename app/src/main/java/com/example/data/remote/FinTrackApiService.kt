@@ -68,8 +68,19 @@ interface FinTrackApiService {
     @POST("paycheques")
     suspend fun createPaycheque(@Body request: CreatePaychequeRequest): JsonElement
 
+    // TODO(verify backend): Confirm PUT /api/paycheques/{id} route & response on backend
+    @PUT("paycheques/{id}")
+    suspend fun updatePaycheque(
+        @Path("id") id: String,
+        @Body request: UpdatePaychequeRequest
+    ): JsonElement
+
     @DELETE("paycheques/{id}")
     suspend fun deletePaycheque(@Path("id") id: String): Response<Unit>
+
+    // TODO(verify backend): Confirm POST /api/paycheques/restore route & payload on backend
+    @POST("paycheques/restore")
+    suspend fun restorePaycheques(@Body request: RestoreExpensesRequest): JsonElement
 
     // --- Credit Cards ---
 
