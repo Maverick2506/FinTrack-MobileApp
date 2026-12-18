@@ -125,7 +125,8 @@ fun NetWorthScreen(
 
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
-    val usingServerHistory = isSignedIn && uiState.serverNetWorthHistory != null
+    val serverHistoryNonEmpty = uiState.serverNetWorthHistory?.takeIf { it.isNotEmpty() }
+    val usingServerHistory = isSignedIn && serverHistoryNonEmpty != null
 
     LaunchedEffect(isSignedIn) {
         if (isSignedIn) {
@@ -133,11 +134,11 @@ fun NetWorthScreen(
         }
     }
 
-    val summary = remember(uiState.snapshot, timeframe, isSignedIn, uiState.serverNetWorthHistory) {
+    val summary = remember(uiState.snapshot, timeframe, isSignedIn, serverHistoryNonEmpty) {
         NetWorthEngine.analyze(
             snapshot = uiState.snapshot,
             timeframe = timeframe,
-            overrideHistoryPoints = if (isSignedIn) uiState.serverNetWorthHistory else null
+            overrideHistoryPoints = if (isSignedIn) serverHistoryNonEmpty else null
         )
     }
     val savedSnapshotDates = remember(uiState.snapshot.settings.netWorthHistory, usingServerHistory) {

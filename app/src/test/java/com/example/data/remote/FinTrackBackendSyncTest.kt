@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.data.model.AccountType
 import com.example.data.model.CategoryBudget
 import com.example.data.model.CategoryRule
 import com.example.data.model.FinTrackSettings
@@ -450,5 +451,128 @@ class FinTrackBackendSyncTest {
         assertEquals(3, usage.used)
         assertEquals(20, usage.limit)
         assertEquals("3 / 20 today", usage.formattedShort())
+    }
+
+    @Test
+    fun realBackendSchemas_parseSubscriptionsNetWorthAiUsageEndRecurringAndDeleteImpact() {
+        // 1. GET /api/subscriptions
+        val subsJson = buildJsonObject {
+            put(
+                "subscriptions",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("id", "sub-uuid")
+                            put("recurringGroupId", "rg-uuid")
+                            put("name", "Rent")
+                            put("category", "Essentials")
+                            put("cadence", "monthly")
+                            put("latestAmount", 1500.0)
+                            put("monthlyCost", 1500.0)
+                            put("annualCost", 18000.0)
+                            put("nextDate", "2027-01-01")
+                            put("payingAccount", "Visa")
+                            put("isCreditCard", true)
+                            put("accountId", "card-uuid")
+                        }
+                    )
+                }
+            )
+        }
+        val subs = FinTrackParityParsers.parseServerSubscriptions(subsJson)
+        assertEquals(1, subs.size)
+        assertEquals(1500.0, subs[0].amount, 0.001)
+        assertEquals("Visa", subs[0].accountName)
+        assertEquals(AccountType.CREDIT_CARD, subs[0].accountType)
+
+        // 2. GET /api/net-worth-history
+        val nwJson = buildJsonObject {
+            put(
+                "snapshots",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("id", "snap-1")
+                            put("date", "2026-11-30")
+                            put("checking", 3000.0)
+                            put("savings", 400.0)
+                            put("debt", 8000.0)
+                            put("cards", 800.0)
+                            put("netWorth", -5400.0)
+                        }
+                    )
+                }
+            )
+        }
+        val nwHistory = FinTrackParityParsers.parseServerNetWorthHistory(nwJson)
+        assertEquals(1, nwHistory.size)
+        assertEquals("2026-11-30", nwHistory[0].date)
+        assertEquals(-5400.0, nwHistory[0].netWorth, 0.001)
+
+        // 3. GET /api/settings/ai-usage
+        val usageJson = buildJsonObject {
+            put("date", "2026-12-18")
+            put("calls", 12)
+            put("cap", 100)
+            put("remaining", 88)
+        }
+        val usage = FinTrackParityParsers.parseAiUsage(usageJson)
+        assertEquals(12, usage.used)
+        assertEquals(100, usage.limit)
+        assertEquals(88, usage.remaining)
+        assertEquals("12 / 100 today", usage.formattedShort())
+
+        // 4. POST /api/recurring/{id}/end dryRun
+        val dryRunJson = buildJsonObject {
+            put("seriesEnded", true)
+            put("alreadyEnded", false)
+            put("removedUpcomingCount", 1)
+            put("removedUpcomingTotal", 1500.0)
+            put("dryRun", true)
+        }
+        val preview = FinTrackParityParsers.parseEndRecurringPreview("rg-1", "Rent", dryRunJson)
+        assertEquals(1, preview.affectedCount)
+        assertEquals("This will end \"Rent\" and remove 1 upcoming item ($1,500.00).", preview.message)
+
+        val alreadyEndedJson = buildJsonObject {
+            put("seriesEnded", true)
+            put("alreadyEnded", true)
+            put("removedUpcomingCount", 0)
+            put("removedUpcomingTotal", 0.0)
+            put("dryRun", true)
+        }
+        val endedPreview = FinTrackParityParsers.parseEndRecurringPreview("rg-1", "Rent", alreadyEndedJson)
+        assertTrue(endedPreview.message.contains("already ended", ignoreCase = true))
+
+        // 5. GET /api/accounts/{id}/delete-impact
+        val impactJson = buildJsonObject {
+            put("id", "cc-1")
+            put("name", "Visa")
+            put("type", "credit_card")
+            put("balance", 800.0)
+            put("canRetire", false)
+            put(
+                "unpaid",
+                buildJsonObject {
+                    put("count", 2)
+                    put("overdueCount", 1)
+                    put("upcomingCount", 1)
+                    put("total", 245.50)
+                    put(
+                        "titles",
+                        buildJsonArray {
+                            add(JsonPrimitive("Netflix"))
+                            add(JsonPrimitive("Phone Bill"))
+                        }
+                    )
+                }
+            )
+            put("series", buildJsonArray {})
+        }
+        val impact = FinTrackParityParsers.parseAccountDeleteImpact("cc-1", "Visa", 800.0, impactJson)
+        assertEquals(false, impact.canRetire)
+        assertEquals(2, impact.unpaidCount)
+        assertEquals(245.50, impact.unpaidTotal, 0.001)
+        assertEquals(listOf("Netflix", "Phone Bill"), impact.unpaidTitles)
     }
 }

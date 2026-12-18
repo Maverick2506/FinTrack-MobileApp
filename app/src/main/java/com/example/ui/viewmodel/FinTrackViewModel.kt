@@ -682,7 +682,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     forecastFallbackActive = forecastRes.isFailure,
                     serverSubscriptions = subsRes.getOrElse { current.serverSubscriptions },
                     subscriptionSuggestions = suggestionsRes.getOrElse { current.subscriptionSuggestions },
-                    serverNetWorthHistory = netWorthRes.getOrElse { current.serverNetWorthHistory },
+                    serverNetWorthHistory = netWorthRes
+                        .map { it.takeIf { list -> list.isNotEmpty() } }
+                        .getOrElse { current.serverNetWorthHistory },
                     forecastEstimateIncome = estIncomeRes?.getOrElse { current.forecastEstimateIncome }
                         ?: current.forecastEstimateIncome,
                     aiUsage = aiUsageRes?.getOrElse { current.aiUsage } ?: current.aiUsage
@@ -942,7 +944,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             recurringExpenses = recurringExpenses,
             serverSubscriptions = if (isSignedIn) parity.serverSubscriptions else null,
             subscriptionSuggestions = if (isSignedIn) parity.subscriptionSuggestions else emptyList(),
-            serverNetWorthHistory = if (isSignedIn) parity.serverNetWorthHistory else null,
+            serverNetWorthHistory = if (isSignedIn) parity.serverNetWorthHistory?.takeIf { it.isNotEmpty() } else null,
             forecastEstimateIncome = parity.forecastEstimateIncome,
             aiUsage = if (isSignedIn) parity.aiUsage else null,
             monthIncome = monthIncome,
@@ -1332,7 +1334,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         if (!isConnected()) return
         viewModelScope.launch {
             backend.fetchServerNetWorthHistory(months = 12).onSuccess { pts ->
-                _serverParityState.update { it.copy(serverNetWorthHistory = pts) }
+                _serverParityState.update { it.copy(serverNetWorthHistory = pts.takeIf { list -> list.isNotEmpty() }) }
             }
         }
     }
