@@ -109,7 +109,7 @@ fun MoreMenuSheetContent(
     debtInterestEnabled: Boolean = true,
     aiUsage: AiUsageStatus? = null,
     payTitle: String? = null,
-    payIncomeNames: List<String> = emptyList(),
+    payIncomeNames: List<Pair<String, String>> = emptyList(),
     onUpdateForecastBuffer: (Double) -> Unit = {},
     onToggleForecastEstimateIncome: (Boolean) -> Unit = {},
     onToggleDebtInterest: (Boolean) -> Unit = {},
@@ -293,7 +293,7 @@ private fun ServerParitySettingsPanel(
     debtInterestEnabled: Boolean,
     aiUsage: AiUsageStatus?,
     payTitle: String?,
-    payIncomeNames: List<String>,
+    payIncomeNames: List<Pair<String, String>>,
     onEditForecastBuffer: () -> Unit,
     onToggleForecastEstimateIncome: (Boolean) -> Unit,
     onToggleDebtInterest: (Boolean) -> Unit,
@@ -307,10 +307,23 @@ private fun ServerParitySettingsPanel(
     val parsedCap = aiCapText.trim().toIntOrNull()
     val canSaveCap = parsedCap != null && parsedCap >= 0
     val payTitleOptions = remember(payTitle, payIncomeNames) {
-        val list = LinkedHashSet<String>()
-        payIncomeNames.forEach { it.trim().takeIf { s -> s.isNotEmpty() }?.let(list::add) }
-        payTitle?.trim()?.takeIf { it.isNotEmpty() }?.let(list::add)
-        list.toList()
+        val map = LinkedHashMap<String, Pair<String, String>>()
+        payIncomeNames.forEach { (value, label) ->
+            val trimmedValue = value.trim()
+            if (trimmedValue.isNotEmpty()) {
+                val trimmedLabel = label.trim().ifEmpty { trimmedValue }
+                map.putIfAbsent(trimmedValue.lowercase(), trimmedValue to trimmedLabel)
+            }
+        }
+        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (current != null) {
+            map.putIfAbsent(current.lowercase(), current to current)
+        }
+        map.values.toList()
+    }
+    val selectedPayLabel = remember(payTitle, payTitleOptions) {
+        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
+        payTitleOptions.firstOrNull { (value, _) -> value.equals(current, ignoreCase = true) }?.second ?: current
     }
     Surface(
         modifier = Modifier
@@ -499,10 +512,10 @@ private fun ServerParitySettingsPanel(
                     color = Zinc100
                 )
                 Text(
-                    text = if (payTitle.isNullOrBlank()) {
+                    text = if (selectedPayLabel.isNullOrBlank()) {
                         "Currently: Detect automatically"
                     } else {
-                        "Currently: $payTitle"
+                        "Currently: $selectedPayLabel"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Zinc400
@@ -523,11 +536,11 @@ private fun ServerParitySettingsPanel(
                         ),
                         modifier = Modifier.testTag("settings_pay_title_auto_chip")
                     )
-                    payTitleOptions.forEach { option ->
+                    payTitleOptions.forEach { (value, label) ->
                         FilterChip(
-                            selected = payTitle.equals(option, ignoreCase = true),
-                            onClick = { onSelectPayTitle(option) },
-                            label = { Text(option, style = MaterialTheme.typography.labelMedium) },
+                            selected = payTitle.equals(value, ignoreCase = true),
+                            onClick = { onSelectPayTitle(value) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = Emerald400,
                                 selectedLabelColor = Zinc950,

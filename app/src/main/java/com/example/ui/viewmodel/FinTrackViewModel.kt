@@ -36,6 +36,8 @@ import com.example.data.remote.AiUsageStatus
 import com.example.data.remote.EndRecurringPreview
 import com.example.data.remote.FinTrackBackendSync
 import com.example.data.remote.FinTrackRemoteClient
+import com.example.data.remote.LinkableBillOption
+import com.example.data.remote.PayCardFundBillSelection
 import com.example.data.remote.SecureAuthStore
 import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.BillReminderEngine
@@ -117,11 +119,14 @@ data class FinTrackUiState(
     val forecastEstimateIncome: Boolean = true,
     val aiUsage: AiUsageStatus? = null,
     val payTitle: String? = null,
-    val payIncomeNames: List<String> = emptyList(),
+    val payIncomeNames: List<Pair<String, String>> = emptyList(),
     val payeeSuggestions: List<String> = emptyList(),
     val reviewTransactions: List<Transaction> = emptyList(),
     val reviewCount: Int = 0,
     val isLoadingReview: Boolean = false,
+    val linkableRecurringBills: List<LinkableBillOption> = emptyList(),
+    val linkableOneOffBills: List<LinkableBillOption> = emptyList(),
+    val isLoadingLinkableBills: Boolean = false,
     val pendingSyncQueue: List<PendingSyncItem> = emptyList(),
     val pendingLocalTxIds: Set<String> = emptySet(),
     val isDrainingQueue: Boolean = false,
@@ -168,6 +173,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private val _isDrainingQueue = MutableStateFlow(false)
     private val _pendingEditSeriesConfirm = MutableStateFlow<PendingEditSeriesConfirm?>(null)
     val pendingEditSeriesConfirm: StateFlow<PendingEditSeriesConfirm?> = _pendingEditSeriesConfirm.asStateFlow()
+    private val _pendingPayFromFundConfirm = MutableStateFlow<PendingPayFromFundConfirm?>(null)
+    val pendingPayFromFundConfirm: StateFlow<PendingPayFromFundConfirm?> = _pendingPayFromFundConfirm.asStateFlow()
     private val _notices = MutableSharedFlow<SnackbarNotice>(extraBufferCapacity = 8)
     val notices: SharedFlow<SnackbarNotice> = _notices.asSharedFlow()
 
@@ -1181,6 +1188,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             reviewTransactions = reviewList,
             reviewCount = reviewList.size,
             isLoadingReview = isSignedIn && parity.isLoadingReview,
+            linkableRecurringBills = if (isSignedIn) parity.linkableRecurringBills else emptyList(),
+            linkableOneOffBills = if (isSignedIn) parity.linkableOneOffBills else emptyList(),
+            isLoadingLinkableBills = isSignedIn && parity.isLoadingLinkableBills,
             pendingSyncQueue = visiblePendingQueue,
             pendingLocalTxIds = pendingTxIds,
             isDrainingQueue = isSignedIn && isDrainingQueue,
@@ -1590,15 +1600,89 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun markTransactionPaid(id: String) {
-        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
-        runMutation(
-            successMessage = "Marked as paid",
-            localAction = { repository.markTransactionPaid(id) },
-            remoteAction = {
-                if (tx != null) backend.markTransactionPaid(tx)
-                else Result.failure(IllegalArgumentException("Transaction not found"))
+        val snap = repository.snapshot.value
+        val tx = snap.transactions.firstOrNull { it.id == id }
+        if (isConnected() &&
+            tx != null &&
+            !tx.isPaid &&
+            tx.type == TransactionType.EXPENSE &&
+            tx.accountType == AccountType.CHECKING &&
+            !tx.recurringGroupId.isNullOrBlank()
+        ) {
+            val matchingGoal = snap.savingsGoals.firstOrNull { g ->
+                val sf = g.sinkingFund
+                !g.linkedRecurringGroupId.isNullOrBlank() &&
+                    g.linkedRecurringGroupId == tx.recurringGroupId &&
+                    sf != null &&
+                    !sf.done &&
+                    sf.saved > 0.0
             }
+            if (matchingGoal != null) {
+                _pendingPayFromFundConfirm.value = PendingPayFromFundConfirm(
+                    transaction = tx,
+                    goalId = matchingGoal.id,
+                    goalName = matchingGoal.name,
+                    goalSaved = matchingGoal.sinkingFund!!.saved
+                )
+                return
+            }
+        }
+        executeMarkTransactionPaid(id = id, payFromGoalId = null)
+    }
+
+    fun confirmPayFromFund(useFund: Boolean) {
+        val pending = _pendingPayFromFundConfirm.value ?: return
+        _pendingPayFromFundConfirm.value = null
+        executeMarkTransactionPaid(
+            id = pending.transaction.id,
+            payFromGoalId = if (useFund) pending.goalId else null
         )
+    }
+
+    fun dismissPendingPayFromFund() {
+        _pendingPayFromFundConfirm.value = null
+    }
+
+    private fun executeMarkTransactionPaid(id: String, payFromGoalId: String?) {
+        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
+        if (!isConnected()) {
+            repository.markTransactionPaid(id)
+            notify("Marked as paid")
+            return
+        }
+        if (tx == null) {
+            notify("Transaction not found")
+            return
+        }
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.markTransactionPaid(tx, payFromGoalId = payFromGoalId)
+                .onSuccess { fundResult ->
+                    val currentSnapshot = repository.snapshot.value
+                    backend.fetchFullSnapshot(currentSnapshot)
+                        .onSuccess { fresh ->
+                            mergeRemotePreservingPending(fresh)
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                            _connectionState.update {
+                                it.copy(
+                                    isSyncing = false,
+                                    syncError = null,
+                                    lastSyncedMillis = System.currentTimeMillis()
+                                )
+                            }
+                        }
+                        .onFailure {
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                            _connectionState.update { s -> s.copy(isSyncing = false) }
+                        }
+                    notify(fundResult.formatSnackbarMessage("Marked as paid"))
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
     }
 
     fun deleteTransaction(id: String) {
@@ -2174,11 +2258,68 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun payCreditCard(cardId: String, amount: Double) {
+    fun payCreditCard(
+        cardId: String,
+        amount: Double,
+        fundBills: List<PayCardFundBillSelection>? = null
+    ) {
+        if (!isConnected()) {
+            repository.payCreditCard(cardId, amount)
+            notify("Card payment recorded")
+            return
+        }
+        val cardName = repository.snapshot.value.creditCards.firstOrNull { it.id == cardId }?.name ?: "card"
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.payCreditCard(cardId, amount, fundBills)
+                .onSuccess { fundResult ->
+                    val currentSnapshot = repository.snapshot.value
+                    backend.fetchFullSnapshot(currentSnapshot)
+                        .onSuccess { fresh ->
+                            mergeRemotePreservingPending(fresh)
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                            _connectionState.update {
+                                it.copy(
+                                    isSyncing = false,
+                                    syncError = null,
+                                    lastSyncedMillis = System.currentTimeMillis()
+                                )
+                            }
+                        }
+                        .onFailure {
+                            refreshServerParityData(includeSettingsAndUsage = false)
+                            _connectionState.update { s -> s.copy(isSyncing = false) }
+                        }
+                    val message = if (fundResult.hasFundMoves) {
+                        "Paid $cardName and moved ${FormatUtils.formatCurrency(fundResult.totalMoved)} from your funds."
+                    } else {
+                        "Card payment recorded"
+                    }
+                    notify(message)
+                }
+                .onFailure { err ->
+                    val msg = formatMutationError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun adjustScheduledCardPayment(
+        cardId: String,
+        transactionId: String,
+        payMode: String
+    ) {
+        if (!isConnected()) return
+        val label = if (payMode == "statement") {
+            "Scheduled payment set to statement balance"
+        } else {
+            "Scheduled payment set to full balance"
+        }
         runMutation(
-            successMessage = "Card payment recorded",
-            localAction = { repository.payCreditCard(cardId, amount) },
-            remoteAction = { backend.payCreditCard(cardId, amount) }
+            successMessage = label,
+            localAction = {},
+            remoteAction = { backend.adjustScheduledCardPayment(cardId, transactionId, payMode) }
         )
     }
 
@@ -2265,33 +2406,79 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     // --- Savings Goals ---
 
+    fun loadLinkableBills() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            _serverParityState.update { it.copy(isLoadingLinkableBills = true) }
+            backend.fetchLinkableBills()
+                .onSuccess { (recurring, oneOff) ->
+                    _serverParityState.update {
+                        it.copy(
+                            linkableRecurringBills = recurring,
+                            linkableOneOffBills = oneOff,
+                            isLoadingLinkableBills = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _serverParityState.update { it.copy(isLoadingLinkableBills = false) }
+                }
+        }
+    }
+
+    fun setupGoalMonthlyTransfer(goalId: String) {
+        if (!isConnected()) return
+        runMutation(
+            successMessage = "Monthly transfer scheduled",
+            localAction = {},
+            remoteAction = { backend.setupGoalMonthlyTransfer(goalId) }
+        )
+    }
+
     fun saveSavingsGoal(
         existingId: String?,
         name: String,
         currentAmount: Double,
-        targetAmount: Double,
+        targetAmount: Double?,
         targetDate: String?,
         registeredType: RegisteredAccountType?,
         contributionRoom: Double?,
-        roomYear: Int? = null
+        roomYear: Int? = null,
+        linkedRecurringGroupId: String? = null,
+        linkedBillId: String? = null,
+        clearLinkedRecurringGroupId: Boolean = false,
+        clearTargetAmount: Boolean = false
     ) {
         val isNew = existingId == null
         val prev = uiState.value.snapshot.savingsGoals.firstOrNull { it.id == existingId }
+        val resolvedTarget = targetAmount ?: 0.0
         val goal = SavingsGoal(
             id = existingId ?: UUID.randomUUID().toString(),
             name = name.trim(),
             currentAmount = currentAmount,
-            targetAmount = targetAmount,
+            targetAmount = resolvedTarget,
             targetDate = targetDate?.takeIf { it.isNotBlank() },
             registeredType = registeredType,
             contributionRoom = contributionRoom,
             roomYear = if (registeredType != null) roomYear else null,
-            contributedLast90Days = prev?.contributedLast90Days ?: 0.0
+            contributedLast90Days = prev?.contributedLast90Days ?: 0.0,
+            linkedRecurringGroupId = if (clearLinkedRecurringGroupId) null else linkedRecurringGroupId,
+            sinkingFund = prev?.sinkingFund
         )
         runMutation(
             successMessage = if (isNew) "Savings goal added" else "Savings goal updated",
             localAction = { repository.upsertSavingsGoal(goal) },
-            remoteAction = { backend.upsertSavingsGoal(goal, isNew = isNew) }
+            remoteAction = {
+                backend.upsertSavingsGoal(
+                    goal = goal,
+                    isNew = isNew,
+                    targetAmountOverride = targetAmount,
+                    linkedRecurringGroupId = linkedRecurringGroupId,
+                    linkedBillId = linkedBillId,
+                    clearTargetAmount = clearTargetAmount,
+                    clearLinkedRecurringGroupId = clearLinkedRecurringGroupId
+                )
+            }
         )
     }
 
