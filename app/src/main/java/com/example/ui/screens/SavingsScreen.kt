@@ -39,8 +39,11 @@ import androidx.compose.material.icons.outlined.AutoMode
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +72,7 @@ import com.example.data.model.AllocationMode
 import com.example.data.model.RegisteredAccountType
 import com.example.data.model.SavingsAllocationRule
 import com.example.data.model.SavingsGoal
+import com.example.data.remote.LinkableBillOption
 import com.example.ui.components.DatePickerField
 import com.example.domain.FormatUtils
 import com.example.domain.PacingStatus
@@ -85,6 +90,7 @@ import com.example.ui.components.PortfolioMilestonesBanner
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.components.SavingsAllocationSection
 import com.example.ui.components.SavingsGoalProgressRing
+import com.example.ui.components.SecondaryActionButton
 import com.example.ui.components.StaggeredEntryContainer
 import com.example.ui.components.SummaryMetric
 import com.example.ui.components.savingsGoalAccentColor
@@ -143,12 +149,18 @@ fun SavingsScreen(
     var editingRule by remember { mutableStateOf<SavingsAllocationRule?>(null) }
 
     val totalSaved = goals.sumOf { it.currentAmount }
-    val totalTarget = goals.sumOf { it.targetAmount }
+    val totalTarget = goals.sumOf { it.effectiveTargetAmount }
     val overallPct = if (totalTarget > 0.0) (totalSaved / totalTarget) * 100.0 else 0.0
     val portfolioMilestones = remember(goals) { SavingsMilestoneEngine.evaluatePortfolio(goals) }
     val activeRulesCount = remember(rules, goals) {
         val ids = goals.map { it.id }.toSet()
         rules.count { it.enabled && it.goalId in ids }
+    }
+
+    LaunchedEffect(showEditor, isSignedIn) {
+        if (showEditor && isSignedIn) {
+            viewModel.loadLinkableBills()
+        }
     }
 
     LazyColumn(
@@ -262,6 +274,7 @@ fun SavingsScreen(
                                             goal = goal,
                                             accentColor = savingsGoalAccentColor(idx),
                                             activeRules = goalRules,
+                                            isSignedIn = isSignedIn,
                                             onEdit = {
                                                 editingGoal = goal
                                                 showEditor = true
@@ -270,7 +283,8 @@ fun SavingsScreen(
                                                 if (isSignedIn) closingGoal = goal
                                                 else viewModel.deleteSavingsGoal(goal.id)
                                             },
-                                            onContribute = { contributingGoal = goal }
+                                            onContribute = { contributingGoal = goal },
+                                            onSetupMonthlyTransfer = { viewModel.setupGoalMonthlyTransfer(goal.id) }
                                         )
                                     }
                                 }
@@ -308,9 +322,26 @@ fun SavingsScreen(
     if (showEditor) {
         SavingsGoalEditorDialog(
             existing = editingGoal,
+            isSignedIn = isSignedIn,
+            linkableRecurringBills = uiState.linkableRecurringBills,
+            linkableOneOffBills = uiState.linkableOneOffBills,
+            isLoadingLinkableBills = uiState.isLoadingLinkableBills,
             onDismiss = { showEditor = false },
-            onSave = { id, name, cur, target, date, reg, room, roomYear ->
-                viewModel.saveSavingsGoal(id, name, cur, target, date, reg, room, roomYear)
+            onSave = { form ->
+                viewModel.saveSavingsGoal(
+                    existingId = form.existingId,
+                    name = form.name,
+                    currentAmount = form.currentAmount,
+                    targetAmount = form.targetAmount,
+                    targetDate = form.targetDate,
+                    registeredType = form.registeredType,
+                    contributionRoom = form.contributionRoom,
+                    roomYear = form.roomYear,
+                    linkedRecurringGroupId = form.linkedRecurringGroupId,
+                    linkedBillId = form.linkedBillId,
+                    clearLinkedRecurringGroupId = form.clearLinkedRecurringGroupId,
+                    clearTargetAmount = form.clearTargetAmount
+                )
             }
         )
     }
@@ -413,14 +444,18 @@ private fun SavingsGoalTrackerCard(
     goal: SavingsGoal,
     accentColor: Color,
     activeRules: List<SavingsAllocationRule>,
+    isSignedIn: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onContribute: () -> Unit
+    onContribute: () -> Unit,
+    onSetupMonthlyTransfer: () -> Unit
 ) {
     val pacing = remember(goal) { SavingsPacing.calculate(goal) }
     val milestoneSummary = remember(goal, pacing) { SavingsMilestoneEngine.evaluateGoal(goal, pacing) }
     val progress = milestoneSummary.progressFraction
-    val remaining = max(0.0, goal.targetAmount - goal.currentAmount)
+    val effectiveTarget = goal.effectiveTargetAmount
+    val remaining = max(0.0, effectiveTarget - goal.currentAmount)
+    val sf = goal.sinkingFund
 
     GlassPanel(
         modifier = Modifier
@@ -560,7 +595,7 @@ private fun SavingsGoalTrackerCard(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "of ${FormatUtils.formatCurrency(goal.targetAmount, false)} · ${FormatUtils.formatCurrency(remaining, false)} left",
+                    text = "of ${FormatUtils.formatCurrency(effectiveTarget, false)} · ${FormatUtils.formatCurrency(remaining, false)} left",
                     style = MaterialTheme.typography.bodySmall,
                     color = Zinc500,
                     maxLines = 1,
@@ -573,6 +608,122 @@ private fun SavingsGoalTrackerCard(
                 onClick = onContribute,
                 testTag = "contribute_goal_${goal.id}"
             )
+        }
+
+        // Sinking Fund Linked Bill & Monthly Transfer Box
+        if (sf != null) {
+            Spacer(Modifier.height(12.dp))
+            val statusStyle = when {
+                sf.done -> Triple(
+                    "Paid${sf.paidOn?.let { " on ${FormatUtils.formatShortDate(it)}" } ?: ""}",
+                    Emerald400,
+                    EmeraldSurface
+                )
+                sf.overdue -> Triple("Overdue", Rose400, RoseSurface)
+                sf.ready -> Triple("Ready to pay", Emerald400, EmeraldSurface)
+                else -> Triple(
+                    if (sf.monthly > 0.0) "Save ${FormatUtils.formatCurrency(sf.monthly)}/mo" else "Saving",
+                    Sky400,
+                    SkySurface
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Zinc950.copy(alpha = 0.7f))
+                    .border(1.dp, GlassBorder, RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+                    .testTag("sinking_fund_panel_${goal.id}"),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Link,
+                            contentDescription = null,
+                            tint = Sky400,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        val billTitle = sf.linkedBill?.title?.takeIf { it.isNotBlank() } ?: "Linked bill"
+                        Text(
+                            text = "Saving for $billTitle",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Zinc100,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = statusStyle.first,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusStyle.second,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(statusStyle.third)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+
+                val detailParts = buildList {
+                    sf.dueDate?.let { add("Due ${FormatUtils.formatShortDateWithYear(it)}") }
+                    if (sf.linkedBill?.ended == true) add("Series ended")
+                    if (sf.linkedBill?.oneOff == true) add("One-off bill")
+                    if (sf.remaining > 0.0 && !sf.done) {
+                        add("${FormatUtils.formatCurrency(sf.remaining)} left")
+                    }
+                }
+                if (detailParts.isNotEmpty()) {
+                    Text(
+                        text = detailParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc400
+                    )
+                }
+
+                val mt = sf.monthlyTransfer
+                if (mt != null && (mt.amount > 0.0 || mt.count > 0)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.EventRepeat,
+                            contentDescription = null,
+                            tint = Emerald400,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        val transferText = buildString {
+                            append("Monthly transfer: ${FormatUtils.formatCurrency(mt.amount)}/mo")
+                            mt.until?.let { append(" until ${FormatUtils.formatShortDateWithYear(it)}") }
+                            if (mt.count > 0) append(" (${mt.count} left)")
+                        }
+                        Text(
+                            text = transferText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Emerald400
+                        )
+                    }
+                } else if (isSignedIn && !sf.done && !sf.ready && sf.monthly > 0.0) {
+                    SecondaryActionButton(
+                        text = "Set up monthly transfer (${FormatUtils.formatCurrency(sf.monthly)}/mo)",
+                        icon = Icons.Outlined.EventRepeat,
+                        onClick = onSetupMonthlyTransfer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("setup_monthly_transfer_${goal.id}")
+                    )
+                }
+            }
         }
 
         // Registered Account Room Box
@@ -658,25 +809,56 @@ private fun SavingsGoalTrackerCard(
     }
 }
 
+private data class SavingsGoalFormResult(
+    val existingId: String?,
+    val name: String,
+    val currentAmount: Double,
+    val targetAmount: Double?,
+    val targetDate: String?,
+    val registeredType: RegisteredAccountType?,
+    val contributionRoom: Double?,
+    val roomYear: Int?,
+    val linkedRecurringGroupId: String?,
+    val linkedBillId: String?,
+    val clearLinkedRecurringGroupId: Boolean,
+    val clearTargetAmount: Boolean
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SavingsGoalEditorDialog(
     existing: SavingsGoal?,
+    isSignedIn: Boolean,
+    linkableRecurringBills: List<LinkableBillOption>,
+    linkableOneOffBills: List<LinkableBillOption>,
+    isLoadingLinkableBills: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String?, String, Double, Double, String?, RegisteredAccountType?, Double?, Int?) -> Unit
+    onSave: (SavingsGoalFormResult) -> Unit
 ) {
     val defaultRoomYear = remember { FormatUtils.torontoToday().year }
+    val initialLinkedGroupId = existing?.linkedRecurringGroupId
+        ?: existing?.sinkingFund?.linkedBill?.recurringGroupId
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var currentText by remember { mutableStateOf(existing?.currentAmount?.let { "%.2f".format(it) } ?: "0") }
-    var targetText by remember { mutableStateOf(existing?.targetAmount?.let { "%.2f".format(it) } ?: "") }
+    var targetText by remember {
+        mutableStateOf(
+            existing?.targetAmount?.takeIf { it > 0.0 }?.let { "%.2f".format(it) } ?: ""
+        )
+    }
     var targetDate by remember { mutableStateOf(existing?.targetDate ?: "") }
     var regType by remember { mutableStateOf(existing?.registeredType) }
     var roomText by remember { mutableStateOf(existing?.contributionRoom?.let { "%.0f".format(it) } ?: "") }
     var roomYearText by remember { mutableStateOf((existing?.roomYear ?: defaultRoomYear).toString()) }
+    var selectedRecurringGroupId by remember { mutableStateOf(initialLinkedGroupId) }
+    var selectedOneOffBillId by remember { mutableStateOf<String?>(null) }
 
+    val hasLinkedBill = !selectedRecurringGroupId.isNullOrBlank() || !selectedOneOffBillId.isNullOrBlank()
     val curVal = currentText.toDoubleOrNull() ?: 0.0
-    val targetVal = targetText.toDoubleOrNull()
-    val canSave = name.isNotBlank() && targetVal != null && targetVal > 0.0
+    val targetVal = targetText.trim().toDoubleOrNull()
+    val canSave = name.isNotBlank() && (
+        if (hasLinkedBill) (targetText.isBlank() || (targetVal != null && targetVal > 0.0))
+        else (targetVal != null && targetVal > 0.0)
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -709,12 +891,136 @@ private fun SavingsGoalEditorDialog(
                     OutlinedTextField(
                         value = targetText,
                         onValueChange = { targetText = it },
-                        label = { Text("Target ($)") },
+                        label = { Text(if (hasLinkedBill) "Target (auto)" else "Target ($)") },
+                        placeholder = if (hasLinkedBill) ({ Text("From bill") }) else null,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                if (isSignedIn || !initialLinkedGroupId.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("savings_link_bill_picker"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Link to a bill (sinking fund)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Zinc400
+                            )
+                            if (isLoadingLinkableBills) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.5.dp,
+                                    color = Emerald400
+                                )
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = !hasLinkedBill,
+                                onClick = {
+                                    selectedRecurringGroupId = null
+                                    selectedOneOffBillId = null
+                                },
+                                label = { Text("None") }
+                            )
+                            val existingBillTitle = existing?.sinkingFund?.linkedBill?.title
+                            if (!initialLinkedGroupId.isNullOrBlank() &&
+                                linkableRecurringBills.none { it.recurringGroupId == initialLinkedGroupId } &&
+                                linkableOneOffBills.none { it.recurringGroupId == initialLinkedGroupId }
+                            ) {
+                                FilterChip(
+                                    selected = selectedRecurringGroupId == initialLinkedGroupId && selectedOneOffBillId == null,
+                                    onClick = {
+                                        selectedRecurringGroupId = initialLinkedGroupId
+                                        selectedOneOffBillId = null
+                                    },
+                                    label = { Text(existingBillTitle?.takeIf { it.isNotBlank() } ?: "Current linked bill") }
+                                )
+                            }
+                        }
+
+                        if (linkableRecurringBills.isNotEmpty()) {
+                            Text(
+                                text = "Repeating bills",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc500
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                linkableRecurringBills.forEach { bill ->
+                                    val isSelected = selectedRecurringGroupId != null &&
+                                        selectedRecurringGroupId == bill.recurringGroupId &&
+                                        selectedOneOffBillId == null
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            selectedRecurringGroupId = bill.recurringGroupId
+                                            selectedOneOffBillId = null
+                                            if (name.isBlank()) name = "${bill.title} Fund"
+                                        },
+                                        label = {
+                                            Text(
+                                                text = bill.displayLabel,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (linkableOneOffBills.isNotEmpty()) {
+                            Text(
+                                text = "Upcoming one-off bills",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc500
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                linkableOneOffBills.forEach { bill ->
+                                    val isSelected = if (bill.recurringGroupId != null) {
+                                        selectedRecurringGroupId == bill.recurringGroupId && selectedOneOffBillId == null
+                                    } else {
+                                        selectedOneOffBillId != null && selectedOneOffBillId == bill.oneOffBillId
+                                    }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            selectedRecurringGroupId = bill.recurringGroupId
+                                            selectedOneOffBillId = bill.oneOffBillId
+                                            if (name.isBlank()) name = "${bill.title} Fund"
+                                        },
+                                        label = {
+                                            Text(
+                                                text = bill.displayLabel,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 DatePickerField(
                     value = targetDate,
                     onValueChange = { targetDate = it },
@@ -764,15 +1070,30 @@ private fun SavingsGoalEditorDialog(
             TextButton(
                 enabled = canSave,
                 onClick = {
+                    val parsedTarget = targetVal?.takeIf { it > 0.0 }
+                    val clearLinked = existing != null &&
+                        !initialLinkedGroupId.isNullOrBlank() &&
+                        selectedRecurringGroupId.isNullOrBlank() &&
+                        selectedOneOffBillId.isNullOrBlank()
+                    val clearTarget = existing != null &&
+                        hasLinkedBill &&
+                        parsedTarget == null &&
+                        existing.targetAmount > 0.0
                     onSave(
-                        existing?.id,
-                        name,
-                        curVal,
-                        targetVal ?: 0.0,
-                        targetDate.trim().ifBlank { null },
-                        regType,
-                        roomText.toDoubleOrNull(),
-                        if (regType != null) (roomYearText.toIntOrNull() ?: defaultRoomYear) else null
+                        SavingsGoalFormResult(
+                            existingId = existing?.id,
+                            name = name,
+                            currentAmount = curVal,
+                            targetAmount = parsedTarget,
+                            targetDate = targetDate.trim().ifBlank { null },
+                            registeredType = regType,
+                            contributionRoom = roomText.toDoubleOrNull(),
+                            roomYear = if (regType != null) (roomYearText.toIntOrNull() ?: defaultRoomYear) else null,
+                            linkedRecurringGroupId = selectedRecurringGroupId,
+                            linkedBillId = selectedOneOffBillId,
+                            clearLinkedRecurringGroupId = clearLinked,
+                            clearTargetAmount = clearTarget
+                        )
                     )
                     onDismiss()
                 }

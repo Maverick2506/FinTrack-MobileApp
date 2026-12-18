@@ -1,15 +1,21 @@
 package com.example.data.remote
 
 import com.example.data.model.AccountType
+import com.example.data.model.CardScheduledPayment
 import com.example.data.model.CategoryBudget
 import com.example.data.model.CategoryRule
 import com.example.data.model.CreditCard
+import com.example.data.model.CreditCardFundBill
+import com.example.data.model.CreditCardStatementInfo
 import com.example.data.model.Debt
 import com.example.data.model.FinTrackSettings
 import com.example.data.model.FinTrackSnapshot
 import com.example.data.model.Recurrence
 import com.example.data.model.RegisteredAccountType
 import com.example.data.model.SavingsGoal
+import com.example.data.model.SinkingFundInfo
+import com.example.data.model.SinkingFundLinkedBill
+import com.example.data.model.SinkingFundMonthlyTransfer
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import kotlinx.coroutines.CoroutineDispatcher
@@ -402,10 +408,19 @@ class FinTrackBackendSync internal constructor(
         }
     }
 
-    suspend fun markTransactionPaid(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun markTransactionPaid(
+        tx: Transaction,
+        payFromGoalId: String? = null
+    ): Result<MarkPaidSinkingFundResult> = withContext(ioDispatcher) {
         runSuspendCatching {
-            apiProvider().updateExpense(tx.id, UpdateExpenseRequest(isPaid = true))
-            Unit
+            val response = apiProvider().updateExpense(
+                id = tx.id,
+                request = UpdateExpenseRequest(
+                    isPaid = true,
+                    payFromGoalId = payFromGoalId?.takeIf { it.isNotBlank() }
+                )
+            )
+            FinTrackParityParsers.parseMarkPaidSinkingFund(response)
         }
     }
 
@@ -670,9 +685,36 @@ class FinTrackBackendSync internal constructor(
             }
         }
 
-    suspend fun payCreditCard(cardId: String, amount: Double): Result<Unit> = withContext(ioDispatcher) {
+    suspend fun payCreditCard(
+        cardId: String,
+        amount: Double,
+        fundBills: List<PayCardFundBillSelection>? = null
+    ): Result<PayCardFundsResult> = withContext(ioDispatcher) {
         runSuspendCatching {
-            apiProvider().payCreditCard(cardId, PaymentAmountRequest(amount))
+            val response = apiProvider().payCreditCard(
+                id = cardId,
+                request = PayCreditCardRequest(
+                    amount = amount,
+                    fundBills = fundBills?.takeIf { it.isNotEmpty() }
+                )
+            )
+            FinTrackParityParsers.parsePayCardFunds(response)
+        }
+    }
+
+    suspend fun adjustScheduledCardPayment(
+        cardId: String,
+        transactionId: String,
+        payMode: String
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().adjustScheduledCardPayment(
+                id = cardId,
+                request = ScheduledCardPaymentRequest(
+                    transactionId = transactionId,
+                    pay = payMode
+                )
+            )
             Unit
         }
     }
@@ -753,21 +795,57 @@ class FinTrackBackendSync internal constructor(
         }
     }
 
-    suspend fun upsertSavingsGoal(goal: SavingsGoal, isNew: Boolean): Result<Unit> =
+    suspend fun fetchLinkableBills(): Result<Pair<List<LinkableBillOption>, List<LinkableBillOption>>> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val api = apiProvider()
+                coroutineScope {
+                    val subsDef = async { runSuspendCatching { api.getSubscriptions() }.getOrNull() }
+                    val oneOffDef = async { runSuspendCatching { api.getOneOffBills() }.getOrDefault(emptyList()) }
+                    val repeating = subsDef.await()
+                        ?.let { FinTrackParityParsers.parseLinkableSubscriptions(it) }
+                        .orEmpty()
+                    val oneOff = FinTrackParityParsers.parseOneOffBills(oneOffDef.await())
+                    repeating to oneOff
+                }
+            }
+        }
+
+    suspend fun setupGoalMonthlyTransfer(goalId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().setupGoalMonthlyTransfer(goalId)
+                Unit
+            }
+        }
+
+    suspend fun upsertSavingsGoal(
+        goal: SavingsGoal,
+        isNew: Boolean,
+        targetAmountOverride: Double? = goal.targetAmount.takeIf { it > 0.0 },
+        linkedRecurringGroupId: String? = goal.linkedRecurringGroupId,
+        linkedBillId: String? = null,
+        clearTargetAmount: Boolean = false,
+        clearLinkedRecurringGroupId: Boolean = false
+    ): Result<Unit> =
         withContext(ioDispatcher) {
             runSuspendCatching {
                 val api = apiProvider()
                 val sendRoomYear = if (goal.registeredType != null) goal.roomYear else null
+                val cleanGroupId = linkedRecurringGroupId?.trim()?.takeIf { it.isNotEmpty() }
+                val cleanBillId = linkedBillId?.trim()?.takeIf { it.isNotEmpty() }
                 if (isNew) {
                     api.createSavingsGoal(
                         CreateSavingsGoalRequest(
                             name = goal.name,
-                            targetAmount = goal.targetAmount,
+                            targetAmount = targetAmountOverride,
                             currentAmount = goal.currentAmount,
                             targetDate = goal.targetDate,
                             registeredType = goal.registeredType?.name,
                             contributionRoom = goal.contributionRoom,
-                            roomYear = sendRoomYear
+                            roomYear = sendRoomYear,
+                            linkedRecurringGroupId = cleanGroupId,
+                            linkedBillId = cleanBillId
                         )
                     )
                 } else {
@@ -775,12 +853,16 @@ class FinTrackBackendSync internal constructor(
                         id = goal.id,
                         request = UpdateSavingsGoalRequest(
                             name = goal.name,
-                            targetAmount = goal.targetAmount,
+                            targetAmount = if (clearTargetAmount) null else targetAmountOverride,
                             currentAmount = goal.currentAmount,
                             targetDate = goal.targetDate,
                             registeredType = goal.registeredType?.name,
                             contributionRoom = goal.contributionRoom,
-                            roomYear = sendRoomYear
+                            roomYear = sendRoomYear,
+                            linkedRecurringGroupId = if (clearLinkedRecurringGroupId) null else cleanGroupId,
+                            linkedBillId = cleanBillId,
+                            clearTargetAmount = clearTargetAmount,
+                            clearLinkedRecurringGroupId = clearLinkedRecurringGroupId
                         )
                     )
                 }
@@ -1005,7 +1087,46 @@ class FinTrackBackendSync internal constructor(
         creditLimit = creditLimit,
         dueDate = dueDate,
         statementDay = statementDay,
-        apr = interestRate ?: 19.99
+        apr = interestRate ?: 19.99,
+        fundBills = fundBills.orEmpty().mapNotNull { fb ->
+            val bId = fb.billId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val gId = fb.goalId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            CreditCardFundBill(
+                billId = bId,
+                title = fb.title?.takeIf { it.isNotBlank() } ?: "Bill",
+                date = fb.date?.takeIf { it.isNotBlank() },
+                amount = fb.amount ?: 0.0,
+                recurringGroupId = fb.recurringGroupId?.takeIf { it.isNotBlank() },
+                goalId = gId,
+                goalName = fb.goalName?.takeIf { it.isNotBlank() } ?: "Savings Fund",
+                saved = fb.saved ?: 0.0,
+                use = fb.use ?: 0.0
+            )
+        },
+        statement = statement?.let { st ->
+            val sp = st.scheduledPayment?.let { p ->
+                val spId = p.id?.takeIf { it.isNotBlank() }
+                    ?: p.transactionId?.takeIf { it.isNotBlank() }
+                val spAmount = p.amount
+                if (spId != null && spAmount != null) {
+                    CardScheduledPayment(
+                        id = spId,
+                        amount = spAmount,
+                        date = p.date?.takeIf { it.isNotBlank() }
+                            ?: p.dueDate?.takeIf { it.isNotBlank() }
+                            ?: p.dueDateSnake?.takeIf { it.isNotBlank() },
+                        name = p.name?.takeIf { it.isNotBlank() } ?: p.title?.takeIf { it.isNotBlank() }
+                    )
+                } else null
+            }
+            if (st.statementBalance != null || !st.dueDate.isNullOrBlank() || sp != null) {
+                CreditCardStatementInfo(
+                    statementBalance = st.statementBalance ?: 0.0,
+                    dueDate = st.dueDate?.takeIf { it.isNotBlank() },
+                    scheduledPayment = sp
+                )
+            } else null
+        }
     )
 
     private fun DebtDto.toDomain(): Debt = Debt(
@@ -1027,6 +1148,7 @@ class FinTrackBackendSync internal constructor(
         currentAmount = if (currentAmount != 0.0) currentAmount else initialBalance,
         targetAmount = when {
             goalAmount > 0.0 -> goalAmount
+            (targetAmountSnake ?: 0.0) > 0.0 -> targetAmountSnake!!
             (targetAmount ?: 0.0) > 0.0 -> targetAmount!!
             else -> 0.0
         },
@@ -1036,7 +1158,44 @@ class FinTrackBackendSync internal constructor(
         },
         contributionRoom = contributionRoom,
         roomYear = roomYear,
-        contributedLast90Days = contributedLast90Days
+        contributedLast90Days = contributedLast90Days,
+        linkedRecurringGroupId = linkedRecurringGroupId?.takeIf { it.isNotBlank() },
+        sinkingFund = sinkingFund?.toDomain()
+    )
+
+    private fun SinkingFundDto.toDomain(): SinkingFundInfo = SinkingFundInfo(
+        linkedBill = linkedBill?.let { lb ->
+            SinkingFundLinkedBill(
+                recurringGroupId = lb.recurringGroupId?.takeIf { it.isNotBlank() },
+                title = lb.title?.takeIf { it.isNotBlank() } ?: "",
+                ended = lb.ended == true,
+                oneOff = lb.oneOff == true,
+                recurrence = lb.recurrence?.takeIf { it.isNotBlank() },
+                amount = lb.amount ?: 0.0,
+                nextDate = lb.nextDate?.takeIf { it.isNotBlank() },
+                fromChecking = lb.fromChecking != false,
+                cardId = lb.cardId?.takeIf { it.isNotBlank() }
+            )
+        },
+        targetAmount = targetAmount ?: 0.0,
+        dueDate = dueDate?.takeIf { it.isNotBlank() },
+        remaining = remaining ?: 0.0,
+        monthly = monthly ?: 0.0,
+        saved = saved ?: 0.0,
+        ready = ready == true,
+        overdue = overdue == true,
+        done = done == true,
+        paidOn = paidOn?.takeIf { it.isNotBlank() },
+        billInForecast = billInForecast == true,
+        monthlyTransfer = monthlyTransfer?.let { mt ->
+            SinkingFundMonthlyTransfer(
+                recurringGroupId = mt.recurringGroupId?.takeIf { it.isNotBlank() },
+                amount = mt.amount ?: 0.0,
+                dates = mt.dates.orEmpty(),
+                until = mt.until?.takeIf { it.isNotBlank() },
+                count = mt.count ?: mt.dates?.size ?: 0
+            )
+        }
     )
 
     private fun RuleDto.toDomain(): CategoryRule = CategoryRule(

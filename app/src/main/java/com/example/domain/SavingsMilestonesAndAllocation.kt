@@ -47,8 +47,9 @@ data class PortfolioMilestoneSummary(
 object SavingsMilestoneEngine {
 
     fun evaluateGoal(goal: SavingsGoal, pacing: SavingsPacingResult): GoalMilestoneSummary {
-        val progress = if (goal.targetAmount > 0.0) {
-            (goal.currentAmount / goal.targetAmount).coerceIn(0.0, 1.0)
+        val effectiveTarget = goal.effectiveTargetAmount
+        val progress = if (effectiveTarget > 0.0) {
+            (goal.currentAmount / effectiveTarget).coerceIn(0.0, 1.0)
         } else {
             0.0
         }
@@ -107,15 +108,15 @@ object SavingsMilestoneEngine {
             SavingsMilestoneTier.THREE_QUARTERS,
             SavingsMilestoneTier.FUNDED
         )
-        val nextTier = if (goal.currentAmount <= 0.0 && goal.targetAmount > 0.0) {
+        val nextTier = if (goal.currentAmount <= 0.0 && effectiveTarget > 0.0) {
             SavingsMilestoneTier.FIRST_DEPOSIT
         } else {
             progressTiers.firstOrNull { progress < it.thresholdFraction }
         }
         val amountToNext = when {
-            nextTier == null || goal.targetAmount <= 0.0 -> 0.0
-            nextTier == SavingsMilestoneTier.FIRST_DEPOSIT -> min(25.0, goal.targetAmount)
-            else -> roundCents(max(0.0, goal.targetAmount * nextTier.thresholdFraction - goal.currentAmount))
+            nextTier == null || effectiveTarget <= 0.0 -> 0.0
+            nextTier == SavingsMilestoneTier.FIRST_DEPOSIT -> min(25.0, effectiveTarget)
+            else -> roundCents(max(0.0, effectiveTarget * nextTier.thresholdFraction - goal.currentAmount))
         }
 
         return GoalMilestoneSummary(

@@ -30,7 +30,8 @@ object SavingsPacing {
         paychequeCadence: Recurrence = Recurrence.BI_WEEKLY,
         today: LocalDate = FormatUtils.torontoToday()
     ): SavingsPacingResult {
-        if (goal.targetAmount > 0.0 && goal.currentAmount >= goal.targetAmount) {
+        val effectiveTarget = goal.effectiveTargetAmount
+        if (effectiveTarget > 0.0 && goal.currentAmount >= effectiveTarget) {
             return SavingsPacingResult(
                 status = PacingStatus.REACHED,
                 requiredPerMonth = 0.0,
@@ -39,7 +40,7 @@ object SavingsPacing {
             )
         }
 
-        val targetDate = FormatUtils.parseDateOrNull(goal.targetDate)
+        val targetDate = FormatUtils.parseDateOrNull(goal.targetDate ?: goal.sinkingFund?.dueDate)
             ?: return SavingsPacingResult(
                 status = PacingStatus.NO_TARGET_DATE,
                 requiredPerMonth = 0.0,
@@ -49,7 +50,7 @@ object SavingsPacing {
 
         val diffMonths = (targetDate.year - today.year) * 12 + (targetDate.monthValue - today.monthValue)
         val monthsLeft = max(1, diffMonths)
-        val remaining = max(0.0, goal.targetAmount - goal.currentAmount)
+        val remaining = max(0.0, effectiveTarget - goal.currentAmount)
         val requiredPerMonth = roundCents(remaining / monthsLeft)
 
         val cadenceMult = when (paychequeCadence) {

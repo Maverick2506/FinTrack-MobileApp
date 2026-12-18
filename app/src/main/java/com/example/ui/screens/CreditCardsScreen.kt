@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Contactless
@@ -27,6 +31,9 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +57,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.CreditCard
+import com.example.data.remote.PayCardFundBillSelection
 import com.example.domain.FormatUtils
 import com.example.ui.components.AccountCloseDialog
 import com.example.ui.components.AmountActionDialog
@@ -68,6 +77,8 @@ import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassBorderStrong
 import com.example.ui.theme.IsLightTheme
 import com.example.ui.theme.Rose400
+import com.example.ui.theme.Sky400
+import com.example.ui.theme.SkySurface
 import com.example.ui.theme.Zinc100
 import com.example.ui.theme.Zinc300
 import com.example.ui.theme.Zinc400
@@ -79,6 +90,7 @@ import com.example.ui.theme.Zinc950
 import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
+import kotlin.math.abs
 import kotlin.math.max
 
 @Composable
@@ -287,6 +299,101 @@ fun CreditCardsScreen(
 
                         Spacer(Modifier.height(14.dp))
                         FinTrackProgressBar(progress = (util / 100.0).toFloat(), color = barColor)
+
+                        val statement = card.statement
+                        if (statement != null) {
+                            Spacer(Modifier.height(12.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Zinc950.copy(alpha = 0.65f))
+                                    .border(1.dp, GlassBorder, RoundedCornerShape(10.dp))
+                                    .padding(10.dp)
+                                    .testTag("card_statement_panel_${card.id}"),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val stBal = statement.statementBalance
+                                if (stBal > 0.0 || !statement.dueDate.isNullOrBlank()) {
+                                    Text(
+                                        text = buildString {
+                                            append("Statement balance: ${FormatUtils.formatCurrency(stBal)}")
+                                            statement.dueDate?.let { append(" · Due ${FormatUtils.formatShortDate(it)}") }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Zinc300
+                                    )
+                                }
+                                val sp = statement.scheduledPayment
+                                if (sp != null) {
+                                    Text(
+                                        text = buildString {
+                                            append("Scheduled payment: ${FormatUtils.formatCurrency(sp.amount)}")
+                                            sp.date?.let { append(" on ${FormatUtils.formatShortDate(it)}") }
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Sky400,
+                                        modifier = Modifier.testTag("card_scheduled_payment_${card.id}")
+                                    )
+                                    if (isSignedIn) {
+                                        val canSetStatement = abs(sp.amount - stBal) > 0.01 && stBal > 0.0
+                                        val canSetFull = abs(sp.amount - displayBalance) > 0.01 && displayBalance > 0.0
+                                        if (canSetStatement || canSetFull) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (canSetStatement) {
+                                                    SecondaryActionButton(
+                                                        text = "Pay statement",
+                                                        onClick = {
+                                                            viewModel.adjustScheduledCardPayment(
+                                                                cardId = card.id,
+                                                                transactionId = sp.id,
+                                                                payMode = "statement"
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .testTag("card_sched_statement_${card.id}")
+                                                    )
+                                                }
+                                                if (canSetFull) {
+                                                    SecondaryActionButton(
+                                                        text = "Pay full",
+                                                        onClick = {
+                                                            viewModel.adjustScheduledCardPayment(
+                                                                cardId = card.id,
+                                                                transactionId = sp.id,
+                                                                payMode = "full"
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .testTag("card_sched_full_${card.id}")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isSignedIn && card.fundBills.isNotEmpty()) {
+                            val totalFundAvailable = card.fundBills.sumOf { it.use }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "${card.fundBills.size} funded ${if (card.fundBills.size == 1) "bill" else "bills"} on this card (${FormatUtils.formatCurrency(totalFundAvailable)} ready in funds)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Sky400,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SkySurface)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+
                         Spacer(Modifier.height(8.dp))
                         HorizontalDivider(color = GlassBorder)
                         Spacer(Modifier.height(10.dp))
@@ -333,14 +440,13 @@ fun CreditCardsScreen(
     }
 
     payingCard?.let { card ->
-        val displayBalance = max(0.0, card.currentBalance)
-        AmountActionDialog(
-            title = "Pay ${card.name}",
-            subtitle = "Current balance: ${FormatUtils.formatCurrency(displayBalance)}. Paid from Primary Checking.",
-            confirmLabel = "Record Payment",
-            initialAmount = "%.2f".format(displayBalance),
+        PayCreditCardDialog(
+            card = card,
+            isSignedIn = isSignedIn,
             onDismiss = { payingCard = null },
-            onConfirm = { viewModel.payCreditCard(card.id, it) }
+            onConfirm = { amount, fundBills ->
+                viewModel.payCreditCard(card.id, amount, fundBills)
+            }
         )
     }
 
@@ -452,6 +558,161 @@ private fun CreditCardEditorDialog(
                 }
             ) {
                 Text("Save", color = if (canSave) Emerald400 else Zinc400)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = Zinc400) }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PayCreditCardDialog(
+    card: CreditCard,
+    isSignedIn: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Double, List<PayCardFundBillSelection>?) -> Unit
+) {
+    val displayBalance = max(0.0, card.currentBalance)
+    val statementBalance = card.statement?.statementBalance?.takeIf { it > 0.0 }
+    var amountText by remember(card.id) {
+        mutableStateOf("%.2f".format(displayBalance))
+    }
+    val showFundBills = isSignedIn && card.fundBills.isNotEmpty()
+    val checkedBills = remember(card.id, card.fundBills) {
+        mutableStateMapOf<String, Boolean>().apply {
+            card.fundBills.forEach { bill ->
+                put(bill.billId, bill.use > 0.0)
+            }
+        }
+    }
+
+    val amountVal = amountText.trim().toDoubleOrNull()
+    val canPay = amountVal != null && amountVal > 0.0
+    val selectedFundsTotal = if (showFundBills) {
+        card.fundBills.filter { checkedBills[it.billId] == true }.sumOf { it.use }
+    } else 0.0
+    val fromFunds = if (amountVal != null) minOf(amountVal, selectedFundsTotal) else 0.0
+    val fromChecking = if (amountVal != null) max(0.0, amountVal - fromFunds) else 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Zinc900,
+        titleContentColor = Zinc100,
+        title = { Text("Pay ${card.name}", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Current balance: ${FormatUtils.formatCurrency(displayBalance)}. Paid from Primary Checking.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400
+                )
+                if (statementBalance != null && abs(statementBalance - displayBalance) > 0.01) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = amountVal != null && abs(amountVal - statementBalance) < 0.01,
+                            onClick = { amountText = "%.2f".format(statementBalance) },
+                            label = { Text("Statement (${FormatUtils.formatCurrency(statementBalance)})") }
+                        )
+                        FilterChip(
+                            selected = amountVal != null && abs(amountVal - displayBalance) < 0.01,
+                            onClick = { amountText = "%.2f".format(displayBalance) },
+                            label = { Text("Full (${FormatUtils.formatCurrency(displayBalance)})") }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount ($)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pay_card_amount_input")
+                )
+
+                if (showFundBills) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Zinc950.copy(alpha = 0.7f))
+                            .border(1.dp, GlassBorder, RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                            .testTag("pay_card_fund_bills_section"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Use savings funds for bills on this card",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Zinc100
+                        )
+                        card.fundBills.forEach { bill ->
+                            val checked = checkedBills[bill.billId] == true
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { checkedBills[bill.billId] = it },
+                                    colors = CheckboxDefaults.colors(checkedColor = Emerald400)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = buildString {
+                                            append(bill.title)
+                                            bill.date?.let { append(" · ${FormatUtils.formatShortDate(it)}") }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Zinc100
+                                    )
+                                    Text(
+                                        text = "Use ${FormatUtils.formatCurrency(bill.use)} from ${bill.goalName} (saved ${FormatUtils.formatCurrency(bill.saved)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Zinc400
+                                    )
+                                }
+                            }
+                        }
+                        if (amountVal != null && amountVal > 0.0) {
+                            HorizontalDivider(color = GlassBorder)
+                            Text(
+                                text = "From funds: ${FormatUtils.formatCurrency(fromFunds)} · From checking: ${FormatUtils.formatCurrency(fromChecking)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Emerald400
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canPay,
+                onClick = {
+                    val amt = amountVal ?: return@TextButton
+                    val selections = if (showFundBills) {
+                        card.fundBills.map { bill ->
+                            PayCardFundBillSelection(
+                                billId = bill.billId,
+                                useFund = checkedBills[bill.billId] == true
+                            )
+                        }
+                    } else null
+                    onConfirm(amt, selections)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("pay_card_confirm_button")
+            ) {
+                Text("Record Payment", color = if (canPay) Emerald400 else Zinc400)
             }
         },
         dismissButton = {

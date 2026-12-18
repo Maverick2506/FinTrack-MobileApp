@@ -186,6 +186,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     val advisorState by viewModel.advisorState.collectAsStateWithLifecycle()
     val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
     val pendingEditSeriesConfirm by viewModel.pendingEditSeriesConfirm.collectAsStateWithLifecycle()
+    val pendingPayFromFundConfirm by viewModel.pendingPayFromFundConfirm.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val fragmentActivity = remember(context) { context.findFragmentActivity() }
@@ -944,6 +945,46 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                 dismissButton = {
                     TextButton(onClick = { viewModel.dismissPendingEditSeries() }) {
                         Text("Cancel", color = Zinc400)
+                    }
+                }
+            )
+        }
+
+        pendingPayFromFundConfirm?.let { pending ->
+            val billAmount = pending.transaction.amount
+            val fromFund = minOf(billAmount, pending.goalSaved)
+            val shortfall = (billAmount - fromFund).coerceAtLeast(0.0)
+            val detailText = if (shortfall > 0.004) {
+                "\"${pending.goalName}\" has ${FormatUtils.formatCurrency(pending.goalSaved)} saved for \"${pending.transaction.name}\" (${FormatUtils.formatCurrency(billAmount)}). Paying from the fund uses ${FormatUtils.formatCurrency(fromFund)} from the fund and ${FormatUtils.formatCurrency(shortfall)} from Checking."
+            } else {
+                "\"${pending.goalName}\" has ${FormatUtils.formatCurrency(pending.goalSaved)} saved for \"${pending.transaction.name}\" (${FormatUtils.formatCurrency(billAmount)}). Use this savings fund to pay it?"
+            }
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingPayFromFund() },
+                containerColor = Zinc900,
+                titleContentColor = Zinc100,
+                title = { Text("Pay from savings fund?", style = MaterialTheme.typography.titleLarge) },
+                text = {
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Zinc300
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.confirmPayFromFund(useFund = true) },
+                        modifier = Modifier.testTag("confirm_pay_from_fund_button")
+                    ) {
+                        Text("Pay from fund", color = Emerald400)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.confirmPayFromFund(useFund = false) },
+                        modifier = Modifier.testTag("pay_from_checking_instead_button")
+                    ) {
+                        Text("Pay from checking", color = Zinc400)
                     }
                 }
             )

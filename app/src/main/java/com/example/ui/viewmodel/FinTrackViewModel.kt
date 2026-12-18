@@ -36,6 +36,7 @@ import com.example.data.remote.AiUsageStatus
 import com.example.data.remote.EndRecurringPreview
 import com.example.data.remote.FinTrackBackendSync
 import com.example.data.remote.FinTrackRemoteClient
+import com.example.data.remote.LinkableBillOption
 import com.example.data.remote.PayCardFundBillSelection
 import com.example.data.remote.SecureAuthStore
 import com.example.data.remote.SubscriptionSuggestion
@@ -123,6 +124,9 @@ data class FinTrackUiState(
     val reviewTransactions: List<Transaction> = emptyList(),
     val reviewCount: Int = 0,
     val isLoadingReview: Boolean = false,
+    val linkableRecurringBills: List<LinkableBillOption> = emptyList(),
+    val linkableOneOffBills: List<LinkableBillOption> = emptyList(),
+    val isLoadingLinkableBills: Boolean = false,
     val pendingSyncQueue: List<PendingSyncItem> = emptyList(),
     val pendingLocalTxIds: Set<String> = emptySet(),
     val isDrainingQueue: Boolean = false,
@@ -1184,6 +1188,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             reviewTransactions = reviewList,
             reviewCount = reviewList.size,
             isLoadingReview = isSignedIn && parity.isLoadingReview,
+            linkableRecurringBills = if (isSignedIn) parity.linkableRecurringBills else emptyList(),
+            linkableOneOffBills = if (isSignedIn) parity.linkableOneOffBills else emptyList(),
+            isLoadingLinkableBills = isSignedIn && parity.isLoadingLinkableBills,
             pendingSyncQueue = visiblePendingQueue,
             pendingLocalTxIds = pendingTxIds,
             isDrainingQueue = isSignedIn && isDrainingQueue,

@@ -120,8 +120,14 @@ interface FinTrackApiService {
     @POST("credit-cards/{id}/pay")
     suspend fun payCreditCard(
         @Path("id") id: String,
-        @Body request: PaymentAmountRequest
-    ): CreditCardDto
+        @Body request: PayCreditCardRequest
+    ): JsonElement
+
+    @POST("credit-cards/{id}/scheduled-payment")
+    suspend fun adjustScheduledCardPayment(
+        @Path("id") id: String,
+        @Body request: ScheduledCardPaymentRequest
+    ): JsonElement
 
     // --- Debts ---
 
@@ -163,11 +169,20 @@ interface FinTrackApiService {
     @DELETE("savings-goals/{id}")
     suspend fun deleteSavingsGoal(@Path("id") id: String): Response<Unit>
 
+    @GET("savings-goals/one-off-bills")
+    suspend fun getOneOffBills(): List<OneOffBillDto>
+
     @POST("savings-goals/{id}/contribute")
     suspend fun contributeToSavingsGoal(
         @Path("id") id: String,
         @Body request: PaymentAmountRequest
     ): SavingsGoalDto
+
+    @POST("savings-goals/{id}/monthly-transfer")
+    suspend fun setupGoalMonthlyTransfer(
+        @Path("id") id: String,
+        @Body request: JsonObject = JsonObject(emptyMap())
+    ): JsonElement
 
     // --- Account Reconcile & Close Flow ---
 
