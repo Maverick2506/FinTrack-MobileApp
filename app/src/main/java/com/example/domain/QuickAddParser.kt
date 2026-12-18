@@ -270,11 +270,12 @@ object QuickAddParser {
         }
 
         val isValid = amount != null && amount > 0.0 && finalName.isNotBlank()
-        val applyToBalance = if (
-            type == TransactionType.EXPENSE &&
-            accountType == AccountType.CREDIT_CARD &&
-            date.isBefore(today)
-        ) true else null
+        val applyToBalance = computeApplyToBalance(
+            type = type,
+            accountType = accountType,
+            date = date,
+            today = today
+        )
 
         return QuickAddDraft(
             type = type,
@@ -289,5 +290,18 @@ object QuickAddParser {
             isValid = isValid,
             applyToBalance = applyToBalance
         )
+    }
+
+    fun computeApplyToBalance(
+        type: TransactionType,
+        accountType: AccountType,
+        date: LocalDate,
+        today: LocalDate
+    ): Boolean? {
+        if (type != TransactionType.EXPENSE || accountType != AccountType.CREDIT_CARD) {
+            return null
+        }
+        val daysAgo = ChronoUnit.DAYS.between(date, today)
+        return if (daysAgo in 0L..2L) true else null
     }
 }

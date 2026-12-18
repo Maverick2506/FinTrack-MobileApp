@@ -87,16 +87,23 @@ class QuickAddParserTest {
     }
 
     @Test
-    fun parse_pastDatedCardCharge_setsApplyToBalanceTrue() {
-        val pastCard = QuickAddParser.parse("18.50 coffee visa on 2026-05-01", creditCards = cards, today = wednesday)
-        assertTrue(pastCard.isValid)
-        assertEquals(AccountType.CREDIT_CARD, pastCard.accountType)
-        assertEquals(true, pastCard.applyToBalance)
-
+    fun parse_cardChargeApplyToBalance_onlyForTodayYesterdayOrTwoDaysAgo() {
         val todayCard = QuickAddParser.parse("18.50 coffee visa", creditCards = cards, today = wednesday)
-        assertEquals(null, todayCard.applyToBalance)
+        assertEquals(true, todayCard.applyToBalance)
 
-        val pastChecking = QuickAddParser.parse("18.50 coffee checking on 2026-05-01", creditCards = cards, today = wednesday)
-        assertEquals(null, pastChecking.applyToBalance)
+        val yesterdayCard = QuickAddParser.parse("18.50 coffee visa on 2026-05-05", creditCards = cards, today = wednesday)
+        assertEquals(true, yesterdayCard.applyToBalance)
+
+        val twoDaysAgoCard = QuickAddParser.parse("18.50 coffee visa on 2026-05-04", creditCards = cards, today = wednesday)
+        assertEquals(true, twoDaysAgoCard.applyToBalance)
+
+        val threeDaysAgoCard = QuickAddParser.parse("18.50 coffee visa on 2026-05-03", creditCards = cards, today = wednesday)
+        assertEquals(null, threeDaysAgoCard.applyToBalance)
+
+        val futureCard = QuickAddParser.parse("18.50 coffee visa due tomorrow", creditCards = cards, today = wednesday)
+        assertEquals(null, futureCard.applyToBalance)
+
+        val todayChecking = QuickAddParser.parse("18.50 coffee checking", creditCards = cards, today = wednesday)
+        assertEquals(null, todayChecking.applyToBalance)
     }
 }
