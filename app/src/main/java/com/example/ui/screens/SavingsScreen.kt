@@ -110,6 +110,10 @@ import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.AccountCloseDialog
+import com.example.ui.components.CloseAccountKind
+import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
 import kotlin.math.max
@@ -124,6 +128,8 @@ fun SavingsScreen(
     uiState: FinTrackUiState,
     viewModel: FinTrackViewModel
 ) {
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
     val goals = uiState.snapshot.savingsGoals
     val settings = uiState.snapshot.settings
     val rules = settings.allocationRules
@@ -132,6 +138,7 @@ fun SavingsScreen(
     var showEditor by remember { mutableStateOf(false) }
     var editingGoal by remember { mutableStateOf<SavingsGoal?>(null) }
     var contributingGoal by remember { mutableStateOf<SavingsGoal?>(null) }
+    var closingGoal by remember { mutableStateOf<SavingsGoal?>(null) }
     var showRuleEditor by remember { mutableStateOf(false) }
     var editingRule by remember { mutableStateOf<SavingsAllocationRule?>(null) }
 
@@ -259,7 +266,10 @@ fun SavingsScreen(
                                                 editingGoal = goal
                                                 showEditor = true
                                             },
-                                            onDelete = { viewModel.deleteSavingsGoal(goal.id) },
+                                            onDelete = {
+                                                if (isSignedIn) closingGoal = goal
+                                                else viewModel.deleteSavingsGoal(goal.id)
+                                            },
                                             onContribute = { contributingGoal = goal }
                                         )
                                     }
@@ -312,6 +322,18 @@ fun SavingsScreen(
             confirmLabel = "Contribute",
             onDismiss = { contributingGoal = null },
             onConfirm = { viewModel.contributeToGoal(goal.id, it) }
+        )
+    }
+
+    closingGoal?.let { goal ->
+        AccountCloseDialog(
+            accountId = goal.id,
+            accountName = goal.name,
+            currentBalance = goal.currentAmount,
+            kind = CloseAccountKind.SAVINGS_GOAL,
+            viewModel = viewModel,
+            onDismiss = { closingGoal = null },
+            onArchive = { viewModel.deleteSavingsGoal(goal.id) }
         )
     }
 

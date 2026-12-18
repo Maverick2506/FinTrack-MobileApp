@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BarChart
@@ -124,6 +125,7 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.LedgerScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.MonthReportScreen
 import com.example.ui.screens.NetWorthScreen
 import com.example.ui.screens.QuickAddScreen
 import com.example.ui.screens.ReceiptScannerScreen
@@ -168,6 +170,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object ReceiptScannerRoute
 @Serializable data object NetWorthRoute
 @Serializable data object CalendarRoute
+@Serializable data object MonthReportRoute
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -270,14 +273,21 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
 
     LaunchedEffect(Unit) {
         viewModel.notices.collect { notice ->
+            val undoIds = notice.effectiveUndoIds
             val result = snackbarHostState.showSnackbar(
                 message = notice.message,
-                actionLabel = if (notice.undoTransactionId != null) "Undo" else null,
+                actionLabel = if (undoIds.isNotEmpty()) "Undo" else null,
                 duration = SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed && notice.undoTransactionId != null) {
-                viewModel.restoreTransaction(notice.undoTransactionId)
+            if (result == SnackbarResult.ActionPerformed && undoIds.isNotEmpty()) {
+                viewModel.restoreTransactions(undoIds)
             }
+        }
+    }
+
+    LaunchedEffect(showMoreSheet, connectionState.authMode) {
+        if (showMoreSheet && connectionState.authMode == AuthMode.CONNECTED) {
+            viewModel.refreshSettingsParity()
         }
     }
 
@@ -315,6 +325,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
         currentDest?.hasRoute(ReceiptScannerRoute::class) == true -> "Scan Receipt"
         currentDest?.hasRoute(NetWorthRoute::class) == true -> "Net Worth"
         currentDest?.hasRoute(CalendarRoute::class) == true -> "Cash-Flow Calendar"
+        currentDest?.hasRoute(MonthReportRoute::class) == true -> "Month Report"
         else -> null
     }
 
@@ -688,6 +699,8 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                             AskFinTrackScreen(
                                 connectionState = connectionState,
                                 advisorState = advisorState,
+                                aiUsage = uiState.aiUsage,
+                                onRefreshAiUsage = { viewModel.refreshAiUsage() },
                                 onSendMessage = { viewModel.sendAdvisorMessage(it) },
                                 onClearChat = { viewModel.clearAdvisorChat() },
                                 onOpenLogin = { viewModel.openBackendLogin() }
@@ -717,6 +730,14 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                                 }
                             )
                         }
+                        composable<MonthReportRoute> {
+                            MonthReportScreen(
+                                uiState = uiState,
+                                connectionState = connectionState,
+                                viewModel = viewModel,
+                                onOpenLogin = { viewModel.openBackendLogin() }
+                            )
+                        }
                     }
                 }
             }
@@ -733,6 +754,7 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                 MoreTileEntry(AdvisorRoute, "Ask AI", Icons.Outlined.AutoAwesome, Emerald400, 0, "ask_fintrack_ai")
             )
             val utilityTiles = listOf(
+                MoreTileEntry(MonthReportRoute, "Month report", Icons.Outlined.Assessment, Emerald400, 0, "month_report"),
                 MoreTileEntry(ReceiptScannerRoute, "Scan Receipt", Icons.Outlined.DocumentScanner, Sky400, 0, "scan_receipt"),
                 MoreTileEntry(QuickAddRoute, "Quick Add", Icons.Outlined.Bolt, Amber400, 0, "quick_add"),
                 MoreTileEntry(RulesRoute, "Rules", Icons.Outlined.AutoFixHigh, Violet400, 0, "rules"),
@@ -754,6 +776,13 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                     initialTabSettings = openMoreToSettings,
                     biometricLockState = biometricLockState,
                     connectionState = connectionState,
+                    forecastBuffer = uiState.snapshot.settings.forecastBuffer,
+                    forecastEstimateIncome = uiState.forecastEstimateIncome,
+                    debtInterestEnabled = uiState.snapshot.settings.debtInterestEnabled,
+                    aiUsage = uiState.aiUsage,
+                    onUpdateForecastBuffer = { buffer -> viewModel.updateForecastBuffer(buffer) },
+                    onToggleForecastEstimateIncome = { enabled -> viewModel.setForecastEstimateIncome(enabled) },
+                    onToggleDebtInterest = { enabled -> viewModel.toggleDebtInterest(enabled) },
                     onSelectTheme = { preset -> viewModel.setAppTheme(preset) },
                     onNavigate = { navigateSecondary(it) },
                     onToggleBiometricLock = { wantEnabled ->

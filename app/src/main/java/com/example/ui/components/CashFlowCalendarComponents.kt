@@ -87,6 +87,7 @@ fun MonthlyCashFlowCalendarGrid(
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onJumpToday: () -> Unit,
+    forecastDaysByDate: Map<String, com.example.domain.ForecastDayPoint> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val ym = calendarData.yearMonth
@@ -177,10 +178,13 @@ fun MonthlyCashFlowCalendarGrid(
                         val dayNum = cellIndex - leadingBlanks + 1
                         if (dayNum in 1..totalDays) {
                             val cellDate = ym.atDay(dayNum)
-                            val daySummary = calendarData.daysByDate[cellDate.toString()]
+                            val dateKey = cellDate.toString()
+                            val daySummary = calendarData.daysByDate[dateKey]
+                            val forecastDay = forecastDaysByDate[dateKey]
                             CalendarDayCell(
                                 dayNum = dayNum,
                                 summary = daySummary,
+                                forecastDay = forecastDay,
                                 isToday = cellDate == today,
                                 isSelected = cellDate == selectedDate,
                                 onClick = { onSelectDate(cellDate) },
@@ -220,11 +224,16 @@ fun MonthlyCashFlowCalendarGrid(
 private fun CalendarDayCell(
     dayNum: Int,
     summary: CalendarDaySummary?,
+    forecastDay: com.example.domain.ForecastDayPoint?,
     isToday: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val forecastHasIn = forecastDay?.items?.any { it.amount > 0.0 } == true
+    val forecastHasOut = forecastDay?.items?.any { it.amount < 0.0 } == true
+    val forecastNet = forecastDay?.items?.sumOf { it.amount } ?: 0.0
+
     val bgColor = when {
         isSelected -> EmeraldSurface
         isToday -> Zinc800
@@ -239,6 +248,8 @@ private fun CalendarDayCell(
 
     val netDay = (summary?.incomeTotal ?: 0.0) - (summary?.expenseTotal ?: 0.0)
     val badgeText = when {
+        forecastDay != null && forecastDay.items.isNotEmpty() && forecastNet != 0.0 ->
+            if (forecastNet > 0.0) "+${compactDollar(forecastNet)}" else "-${compactDollar(forecastNet)}"
         summary == null -> null
         summary.hasPayday && summary.incomeTotal > 0.0 -> "+${compactDollar(summary.incomeTotal)}"
         summary.unpaidBillsTotal > 0.0 -> "-${compactDollar(summary.unpaidBillsTotal)}"
@@ -246,6 +257,8 @@ private fun CalendarDayCell(
         else -> null
     }
     val badgeColor = when {
+        forecastDay != null && forecastDay.items.isNotEmpty() && forecastNet > 0.0 -> Emerald400
+        forecastDay != null && forecastDay.items.isNotEmpty() && forecastNet < 0.0 -> Amber300
         summary?.hasPayday == true -> Emerald400
         summary?.hasOverdueBill == true -> Rose400
         summary?.hasDueBill == true -> Amber300
@@ -272,7 +285,7 @@ private fun CalendarDayCell(
             color = when {
                 isSelected -> Emerald400
                 isToday -> Zinc100
-                summary?.hasActivity == true -> Zinc100
+                summary?.hasActivity == true || (forecastDay?.items?.isNotEmpty() == true) -> Zinc100
                 else -> Zinc400
             }
         )
@@ -295,15 +308,15 @@ private fun CalendarDayCell(
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (summary?.hasPayday == true) {
+            if (summary?.hasPayday == true || forecastHasIn) {
                 Box(Modifier.size(4.5.dp).clip(CircleShape).background(Emerald400))
             }
             if (summary?.hasOverdueBill == true) {
                 Box(Modifier.size(4.5.dp).clip(CircleShape).background(Rose400))
-            } else if (summary?.hasDueBill == true) {
+            } else if (summary?.hasDueBill == true || forecastHasOut) {
                 Box(Modifier.size(4.5.dp).clip(CircleShape).background(Amber400))
             }
-            if (summary?.hasActivity == true && !summary.hasPayday && !summary.hasDueBill && !summary.hasOverdueBill) {
+            if (summary?.hasActivity == true && !summary.hasPayday && !summary.hasDueBill && !summary.hasOverdueBill && !forecastHasIn && !forecastHasOut) {
                 Box(Modifier.size(4.5.dp).clip(CircleShape).background(Sky400))
             }
         }
@@ -325,12 +338,14 @@ private fun CalendarLegendItem(label: String, color: Color) {
 fun SelectedDayAgendaCard(
     selectedDate: LocalDate,
     daySummary: CalendarDaySummary?,
+    forecastDay: com.example.domain.ForecastDayPoint? = null,
     onAddTransaction: () -> Unit,
     onEditTransaction: (Transaction) -> Unit,
     onMarkPaid: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val events = daySummary?.events ?: emptyList()
+    val forecastItems = forecastDay?.items.orEmpty()
 
     GlassPanel(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -349,6 +364,13 @@ fun SelectedDayAgendaCard(
                     style = MaterialTheme.typography.titleMedium,
                     color = Zinc100
                 )
+                if (forecastDay != null) {
+                    Text(
+                        text = "Projected Checking: ${FormatUtils.formatCurrency(forecastDay.balance)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (forecastDay.balance < 0.0) Rose400 else Sky400
+                    )
+                }
             }
             TextButton(
                 onClick = onAddTransaction,
@@ -360,6 +382,71 @@ fun SelectedDayAgendaCard(
             }
         }
 
+        if (forecastItems.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "FORECAST ITEMS",
+                style = MaterialTheme.typography.labelSmall,
+                color = Zinc500
+            )
+            Spacer(Modifier.height(4.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                forecastItems.forEach { item ->
+                    val isPositive = item.amount >= 0.0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Zinc900)
+                            .border(0.75.dp, GlassBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Zinc100,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (item.estimated) {
+                                    Text(
+                                        text = "Est.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Amber300,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(AmberSurface)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            item.type?.takeIf { it.isNotBlank() }?.let { rawType ->
+                                Text(
+                                    text = rawType.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Zinc500
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        MoneyText(
+                            text = FormatUtils.formatSignedCurrency(item.amount),
+                            color = if (isPositive) Emerald400 else Rose400,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         AnimatedContent(
@@ -368,27 +455,39 @@ fun SelectedDayAgendaCard(
             label = "selected_day_events"
         ) { (_, dayEvents) ->
             if (dayEvents.isEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.EventAvailable,
-                        contentDescription = null,
-                        tint = Zinc500,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "No scheduled bills, paydays, or spending on this date.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400
-                    )
+                if (forecastItems.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.EventAvailable,
+                            contentDescription = null,
+                            tint = Zinc500,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "No scheduled bills, paydays, or spending on this date.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Zinc400
+                        )
+                    }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (forecastItems.isNotEmpty()) {
+                        HorizontalDivider(color = GlassBorder)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "RECORDED & CALENDAR ITEMS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Zinc500
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     dayEvents.forEachIndexed { idx, ev ->
                         CalendarEventRow(
                             event = ev,

@@ -1,16 +1,20 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -35,10 +40,17 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StickyNote2
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -47,22 +59,33 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.data.model.isAdjustment
+import com.example.data.remote.EndRecurringPreview
 import com.example.domain.Categories
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.example.domain.FormatUtils
 import com.example.ui.components.BudgetWarningBanner
 import com.example.ui.components.CategoryIconBadge
@@ -116,6 +139,13 @@ fun LedgerScreen(
     var hasNotesOnly by remember { mutableStateOf(false) }
     var upcomingExpanded by remember { mutableStateOf(false) }
     var filtersExpanded by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isExportingCsv by remember { mutableStateOf(false) }
+    var endSeriesTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val selectionMode = selectedIds.isNotEmpty()
 
     val todayStr = FormatUtils.torontoTodayStr()
     val resolvedRange = remember(datePreset, customStartDate, customEndDate, todayStr) {
@@ -209,59 +239,215 @@ fun LedgerScreen(
             .sortedByDescending { it.key }
     }
 
+    fun toggleRowSelection(txId: String) {
+        selectedIds = if (txId in selectedIds) selectedIds - txId else selectedIds + txId
+    }
+
+    fun exportFilteredCsv() {
+        if (isExportingCsv) return
+        isExportingCsv = true
+        val queryFilters = buildMap {
+            search.trim().takeIf { it.isNotEmpty() }?.let { put("search", it) }
+            typeFilter?.let {
+                put(
+                    "type",
+                    when (it) {
+                        TransactionType.INCOME -> "income"
+                        TransactionType.TRANSFER -> "transfer"
+                        TransactionType.EXPENSE -> "expense"
+                    }
+                )
+            }
+            categoryFilter?.let { put("category", it) }
+            resolvedRange.startDate?.let { put("from", it) }
+            resolvedRange.endDate?.let { put("to", it) }
+            if (selectedTags.isNotEmpty()) {
+                put("tags", selectedTags.joinToString(","))
+            }
+            if (hasNotesOnly) {
+                put("hasNotes", "true")
+            }
+        }
+        val rowsForOffline = filtered
+        coroutineScope.launch {
+            val result = viewModel.exportLedgerCsv(queryFilters, rowsForOffline)
+            result.onSuccess { bytes ->
+                runCatching {
+                    val exportFile = withContext(Dispatchers.IO) {
+                        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val file = File(dir, "fintrack-ledger-$todayStr.csv")
+                        file.writeBytes(bytes)
+                        file
+                    }
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        exportFile
+                    )
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "FinTrack Ledger Export ($todayStr)")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Export Ledger CSV"))
+                }
+            }
+            isExportingCsv = false
+        }
+    }
+
+    // Prune selection if items were deleted/filtered away
+    LaunchedEffect(uiState.activeTransactions) {
+        if (selectedIds.isNotEmpty()) {
+            val activeSet = uiState.activeTransactions.map { it.id }.toSet()
+            selectedIds = selectedIds.intersect(activeSet)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header
+        // Header or Multi-Select Action Bar
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Ledger",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Zinc100,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+            if (selectionMode) {
+                GlassPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { selectedIds = emptySet() },
+                                modifier = Modifier.testTag("ledger_clear_selection_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "Exit selection",
+                                    tint = Zinc300
+                                )
+                            }
+                            Text(
+                                text = "${selectedIds.size} selected",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Zinc100
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val allFilteredSelected = filtered.isNotEmpty() && filtered.all { it.id in selectedIds }
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (allFilteredSelected) emptySet()
+                                    else filtered.map { it.id }.toSet()
+                                },
+                                modifier = Modifier.testTag("ledger_select_all_button")
+                            ) {
+                                Text(
+                                    text = if (allFilteredSelected) "Clear" else "Select all",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Zinc300
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    val idsToDelete = selectedIds.toList()
+                                    selectedIds = emptySet()
+                                    viewModel.bulkDeleteTransactions(idsToDelete)
+                                },
+                                modifier = Modifier.testTag("ledger_bulk_delete_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = Rose400,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Delete selected",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Rose400
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onOpenTrash,
-                        modifier = Modifier.testTag("ledger_trash_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = if (uiState.trashedTransactions.isNotEmpty()) {
-                                "Trash (${uiState.trashedTransactions.size})"
-                            } else "Trash",
-                            tint = if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenReceiptScanner,
-                        modifier = Modifier.testTag("ledger_scan_receipt_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DocumentScanner,
-                            contentDescription = "Scan Receipt",
-                            tint = Zinc300
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    PrimaryActionButton(
-                        text = "Add",
-                        icon = Icons.Outlined.Add,
-                        onClick = { onOpenAddTransaction(null) },
-                        testTag = "ledger_add_button"
+                    Text(
+                        text = "Ledger",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Zinc100,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { exportFilteredCsv() },
+                            enabled = !isExportingCsv,
+                            modifier = Modifier.testTag("ledger_export_csv_button")
+                        ) {
+                            if (isExportingCsv) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Emerald400
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.FileDownload,
+                                    contentDescription = "Export CSV",
+                                    tint = Zinc300
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onOpenTrash,
+                            modifier = Modifier.testTag("ledger_trash_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = if (uiState.trashedTransactions.isNotEmpty()) {
+                                    "Trash (${uiState.trashedTransactions.size})"
+                                } else "Trash",
+                                tint = if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenReceiptScanner,
+                            modifier = Modifier.testTag("ledger_scan_receipt_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DocumentScanner,
+                                contentDescription = "Scan Receipt",
+                                tint = Zinc300
+                            )
+                        }
+                        Spacer(Modifier.width(2.dp))
+                        PrimaryActionButton(
+                            text = "Add",
+                            icon = Icons.Outlined.Add,
+                            onClick = { onOpenAddTransaction(null) },
+                            testTag = "ledger_add_button"
+                        )
+                    }
                 }
             }
         }
@@ -480,10 +666,16 @@ fun LedgerScreen(
                                 todayStr = todayStr,
                                 searchQuery = search,
                                 selectedTags = selectedTags,
+                                selectionMode = selectionMode,
+                                isSelected = row.id in selectedIds,
+                                onToggleSelect = { toggleRowSelection(row.id) },
                                 onToggleTag = ::toggleTag,
                                 onEdit = { onOpenAddTransaction(row) },
                                 onMarkPaid = { viewModel.markTransactionPaid(row.id) },
-                                onDelete = { viewModel.deleteTransaction(row.id) }
+                                onDelete = { viewModel.deleteTransaction(row.id) },
+                                onEndSeries = row.recurringGroupId?.takeIf { it.isNotBlank() }?.let { groupId ->
+                                    { endSeriesTarget = groupId to row.name }
+                                }
                             )
                             if (idx < upcomingRows.lastIndex) HorizontalDivider(color = GlassBorder)
                         }
@@ -554,10 +746,16 @@ fun LedgerScreen(
                                 todayStr = todayStr,
                                 searchQuery = search,
                                 selectedTags = selectedTags,
+                                selectionMode = selectionMode,
+                                isSelected = row.id in selectedIds,
+                                onToggleSelect = { toggleRowSelection(row.id) },
                                 onToggleTag = ::toggleTag,
                                 onEdit = { onOpenAddTransaction(row) },
                                 onMarkPaid = { viewModel.markTransactionPaid(row.id) },
-                                onDelete = { viewModel.deleteTransaction(row.id) }
+                                onDelete = { viewModel.deleteTransaction(row.id) },
+                                onEndSeries = row.recurringGroupId?.takeIf { it.isNotBlank() }?.let { groupId ->
+                                    { endSeriesTarget = groupId to row.name }
+                                }
                             )
                             if (idx < dayRows.lastIndex) {
                                 HorizontalDivider(
@@ -586,19 +784,36 @@ fun LedgerScreen(
             }
         )
     }
+
+    endSeriesTarget?.let { (groupId, title) ->
+        EndRecurringSeriesDialog(
+            recurringGroupId = groupId,
+            title = title,
+            viewModel = viewModel,
+            onDismiss = { endSeriesTarget = null },
+            onConfirmed = {
+                endSeriesTarget = null
+                viewModel.confirmEndRecurringSeries(groupId, title)
+            }
+        )
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun LedgerRowItem(
     row: Transaction,
     todayStr: String,
     searchQuery: String,
     selectedTags: Set<String>,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
     onToggleTag: (String) -> Unit,
     onEdit: () -> Unit,
     onMarkPaid: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onEndSeries: (() -> Unit)?
 ) {
     val isOverdue = !row.isPaid && row.date < todayStr
     val isPending = !row.isPaid && row.date >= todayStr
@@ -614,16 +829,43 @@ private fun LedgerRowItem(
     }
     val q = searchQuery.trim().lowercase()
     val noteMatchesSearch = q.isNotEmpty() && row.notes.lowercase().contains(q)
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onEdit() }
-            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            .background(if (isSelected) Emerald400.copy(alpha = 0.12f) else Zinc950.copy(alpha = 0f))
+            .combinedClickable(
+                onClick = { if (selectionMode) onToggleSelect() else onEdit() },
+                onLongClick = { onToggleSelect() }
+            )
+            .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+            .testTag("ledger_row_${row.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CategoryIconBadge(category = row.category, type = row.type, size = 38.dp)
-        Spacer(Modifier.width(12.dp))
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) Emerald400 else Zinc850)
+                    .border(1.5.dp, if (isSelected) Emerald400 else Zinc500, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = "Selected",
+                        tint = Zinc950,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+        } else {
+            CategoryIconBadge(category = row.category, type = row.type, size = 38.dp)
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -700,17 +942,17 @@ private fun LedgerRowItem(
                     row.tags.forEach { rawTag ->
                         val cleanTag = rawTag.trim().removePrefix("#")
                         if (cleanTag.isNotBlank()) {
-                            val isSelected = selectedTags.any { it.equals(cleanTag, ignoreCase = true) }
+                            val isTagSelected = selectedTags.any { it.equals(cleanTag, ignoreCase = true) }
                             Text(
                                 text = "#$cleanTag",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) Zinc950 else Sky300,
+                                color = if (isTagSelected) Zinc950 else Sky300,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isSelected) Sky300 else SkySurface)
+                                    .background(if (isTagSelected) Sky300 else SkySurface)
                                     .border(
                                         width = 1.dp,
-                                        color = if (isSelected) Sky300 else GlassBorder,
+                                        color = if (isTagSelected) Sky300 else GlassBorder,
                                         shape = RoundedCornerShape(6.dp)
                                     )
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -725,23 +967,165 @@ private fun LedgerRowItem(
             color = amountColor,
             style = MaterialTheme.typography.titleSmall
         )
-        if (!row.isPaid) {
-            IconButton(onClick = onMarkPaid) {
-                Icon(
-                    Icons.Outlined.Check,
-                    contentDescription = "Mark ${row.name} paid",
-                    tint = Emerald400,
-                    modifier = Modifier.size(18.dp)
-                )
+        if (!selectionMode) {
+            if (!row.isPaid) {
+                IconButton(onClick = onMarkPaid) {
+                    Icon(
+                        Icons.Outlined.Check,
+                        contentDescription = "Mark ${row.name} paid",
+                        tint = Emerald400,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (onEndSeries != null) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("ledger_row_menu_${row.id}")
+                    ) {
+                        Icon(
+                            Icons.Outlined.MoreVert,
+                            contentDescription = "More actions for ${row.name}",
+                            tint = Zinc400,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                        containerColor = Zinc850
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("End series", color = Amber300) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.Repeat,
+                                    contentDescription = null,
+                                    tint = Amber300,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEndSeries()
+                            },
+                            modifier = Modifier.testTag("end_series_menu_item_${row.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = Rose400) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = Rose400,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            },
+                            modifier = Modifier.testTag("delete_menu_item_${row.id}")
+                        )
+                    }
+                }
+            } else {
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "Delete ${row.name}",
+                        tint = Zinc500,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
-        IconButton(onClick = onDelete) {
-            Icon(
-                Icons.Outlined.DeleteOutline,
-                contentDescription = "Delete ${row.name}",
-                tint = Zinc500,
-                modifier = Modifier.size(18.dp)
-            )
-        }
     }
+}
+
+@Composable
+private fun EndRecurringSeriesDialog(
+    recurringGroupId: String,
+    title: String,
+    viewModel: FinTrackViewModel,
+    onDismiss: () -> Unit,
+    onConfirmed: () -> Unit
+) {
+    var isLoading by remember(recurringGroupId) { mutableStateOf(true) }
+    var preview by remember(recurringGroupId) { mutableStateOf<EndRecurringPreview?>(null) }
+    var errorMsg by remember(recurringGroupId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(recurringGroupId) {
+        isLoading = true
+        errorMsg = null
+        viewModel.previewEndRecurringSeries(recurringGroupId, title)
+            .onSuccess {
+                preview = it
+                isLoading = false
+            }
+            .onFailure { err ->
+                errorMsg = viewModel.formatBackendError(err).ifBlank { "Could not check recurring series impact." }
+                isLoading = false
+            }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Zinc850,
+        titleContentColor = Zinc100,
+        textContentColor = Zinc300,
+        title = { Text("End repeating series?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    isLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Emerald400
+                            )
+                            Text("Checking upcoming occurrences...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    errorMsg != null -> {
+                        Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = Rose400)
+                    }
+                    preview != null -> {
+                        Text(preview!!.message, style = MaterialTheme.typography.bodyMedium, color = Zinc100)
+                        if (preview!!.details.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                preview!!.details.forEach { line ->
+                                    Text(
+                                        text = "• $line",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Zinc400
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!isLoading && errorMsg == null) {
+                TextButton(
+                    onClick = onConfirmed,
+                    modifier = Modifier.testTag("confirm_end_series_button")
+                ) {
+                    Text("End Series", color = Rose400, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Zinc400)
+            }
+        }
+    )
 }

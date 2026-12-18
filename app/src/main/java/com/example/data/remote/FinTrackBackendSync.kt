@@ -265,9 +265,112 @@ class FinTrackBackendSync internal constructor(
         }
     }
 
+    suspend fun fetchServerForecast(
+        days: Int = 60,
+        fallbackBuffer: Double = 200.0,
+        fallbackBalance: Double = 0.0
+    ): Result<com.example.domain.CashForecast> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val dto = apiProvider().getForecast(days = days)
+            FinTrackParityParsers.parseServerForecast(
+                dto = dto,
+                fallbackBuffer = fallbackBuffer,
+                fallbackBalance = fallbackBalance
+            )
+        }
+    }
+
     suspend fun restoreTransaction(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             apiProvider().restoreExpenses(RestoreExpensesRequest(ids = listOf(tx.id)))
+            Unit
+        }
+    }
+
+    suspend fun restoreTransactions(ids: List<String>): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (ids.isEmpty()) return@runSuspendCatching
+            apiProvider().restoreExpenses(RestoreExpensesRequest(ids = ids))
+            Unit
+        }
+    }
+
+    suspend fun bulkDeleteTransactions(ids: List<String>): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (ids.isEmpty()) return@runSuspendCatching
+            apiProvider().bulkDeleteExpenses(BulkDeleteExpensesRequest(ids = ids))
+            Unit
+        }
+    }
+
+    suspend fun previewEndRecurringSeries(
+        recurringGroupId: String,
+        fallbackTitle: String
+    ): Result<EndRecurringPreview> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val raw = apiProvider().endRecurringSeries(
+                recurringGroupId = recurringGroupId,
+                request = JsonObject(mapOf("dryRun" to JsonPrimitive(true)))
+            )
+            FinTrackParityParsers.parseEndRecurringPreview(
+                recurringGroupId = recurringGroupId,
+                fallbackTitle = fallbackTitle,
+                element = raw
+            )
+        }
+    }
+
+    suspend fun endRecurringSeries(recurringGroupId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().endRecurringSeries(
+                recurringGroupId = recurringGroupId,
+                request = JsonObject(emptyMap())
+            )
+            Unit
+        }
+    }
+
+    suspend fun fetchAccountDeleteImpact(
+        accountId: String,
+        fallbackName: String,
+        fallbackBalance: Double?
+    ): Result<AccountDeleteImpact> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val raw = apiProvider().getAccountDeleteImpact(accountId)
+            FinTrackParityParsers.parseAccountDeleteImpact(
+                accountId = accountId,
+                fallbackName = fallbackName,
+                fallbackBalance = fallbackBalance,
+                element = raw
+            )
+        }
+    }
+
+    suspend fun accountFinalPayment(accountId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().accountFinalPayment(accountId, JsonObject(emptyMap()))
+            Unit
+        }
+    }
+
+    suspend fun accountAdjustToZero(accountId: String, reason: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                apiProvider().accountAdjustToZero(accountId, AdjustToZeroRequest(reason = reason))
+                Unit
+            }
+        }
+
+    suspend fun fetchServerSubscriptions(): Result<List<Transaction>> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val raw = apiProvider().getSubscriptions()
+            FinTrackParityParsers.parseServerSubscriptions(raw)
+        }
+    }
+
+    suspend fun cancelSubscriptionById(id: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().cancelSubscription(id)
             Unit
         }
     }
@@ -277,6 +380,79 @@ class FinTrackBackendSync internal constructor(
             val seriesKey = tx.recurringGroupId ?: tx.id
             apiProvider().cancelSubscription(seriesKey)
             Unit
+        }
+    }
+
+    suspend fun fetchSubscriptionSuggestions(): Result<List<SubscriptionSuggestion>> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val raw = apiProvider().getSubscriptionSuggestions()
+                FinTrackParityParsers.parseSubscriptionSuggestions(raw)
+            }
+        }
+
+    suspend fun acceptSubscriptionSuggestion(id: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().acceptSubscriptionSuggestion(id, JsonObject(emptyMap()))
+            Unit
+        }
+    }
+
+    suspend fun dismissSubscriptionSuggestion(id: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().dismissSubscriptionSuggestion(id, JsonObject(emptyMap()))
+            Unit
+        }
+    }
+
+    suspend fun fetchServerNetWorthHistory(months: Int = 12): Result<List<com.example.data.model.NetWorthSnapshotPoint>> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val raw = apiProvider().getNetWorthHistory(months = months)
+                FinTrackParityParsers.parseServerNetWorthHistory(raw)
+            }
+        }
+
+    suspend fun fetchMonthCloseReport(month: String): Result<MonthCloseReportData> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val raw = apiProvider().getMonthCloseReport(month = month)
+                FinTrackParityParsers.parseMonthCloseReport(month = month, element = raw)
+            }
+        }
+
+    suspend fun fetchMonthCloseCommentary(month: String): Result<String> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val raw = apiProvider().getMonthCloseCommentary(month = month)
+                FinTrackParityParsers.parseMonthCloseCommentary(raw)
+            }
+        }
+
+    suspend fun exportExpensesCsv(filters: Map<String, String>): Result<ByteArray> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val resp = apiProvider().exportExpensesCsv(filters)
+                if (!resp.isSuccessful) {
+                    throw retrofit2.HttpException(resp)
+                }
+                resp.body()?.bytes() ?: ByteArray(0)
+            }
+        }
+
+    suspend fun fetchForecastEstimateIncome(): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching { apiProvider().getForecastEstimateIncome().enabled }
+    }
+
+    suspend fun setForecastEstimateIncome(enabled: Boolean): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            apiProvider().setForecastEstimateIncome(ForecastEstimateIncomeDto(enabled)).enabled
+        }
+    }
+
+    suspend fun fetchAiUsage(): Result<AiUsageStatus> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            FinTrackParityParsers.parseAiUsage(apiProvider().getAiUsage())
         }
     }
 

@@ -80,7 +80,8 @@ object NetWorthEngine {
     fun analyze(
         snapshot: FinTrackSnapshot,
         timeframe: NetWorthTimeframe = NetWorthTimeframe.M6,
-        today: LocalDate = FormatUtils.torontoToday()
+        today: LocalDate = FormatUtils.torontoToday(),
+        overrideHistoryPoints: List<NetWorthSnapshotPoint>? = null
     ): NetWorthSummary {
         val liveToday = buildPointForSnapshot(snapshot, today)
         val checking = roundCents(snapshot.settings.checkingBalance)
@@ -99,11 +100,16 @@ object NetWorthEngine {
             (liveToday.totalLiabilities / liveToday.totalAssets) * 100.0
         } else 0.0
 
-        // Merge saved history with today's real-time point so chart is always up to the second
+        // When server history is supplied, use it directly; otherwise merge phone history with live today
         val todayKey = today.toString()
-        val mergedHistory = (snapshot.settings.netWorthHistory
-            .filterNot { it.date == todayKey } + liveToday)
-            .sortedBy { it.date }
+        val mergedHistory = if (overrideHistoryPoints != null) {
+            val sortedServer = overrideHistoryPoints.sortedBy { it.date }
+            if (sortedServer.isNotEmpty()) sortedServer else listOf(liveToday)
+        } else {
+            (snapshot.settings.netWorthHistory
+                .filterNot { it.date == todayKey } + liveToday)
+                .sortedBy { it.date }
+        }
 
         val filteredHistory = if (timeframe.lookbackDays == null) {
             mergedHistory

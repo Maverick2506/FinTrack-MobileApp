@@ -257,16 +257,45 @@ class FinTrackRepository internal constructor(
     }
 
     fun restoreTransaction(id: String) {
+        restoreTransactions(listOf(id))
+    }
+
+    fun softDeleteTransactions(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        val now = System.currentTimeMillis()
         mutate { state ->
-            val target = state.transactions.firstOrNull { it.id == id && it.deletedAt != null } ?: return@mutate state
-            val balances = if (target.isPaid) {
-                applyBalanceDelta(state.toBalanceState(), target, reverse = false)
-            } else {
-                state.toBalanceState()
+            var balances = state.toBalanceState()
+            val updated = state.transactions.map { tx ->
+                if (tx.id in idSet && tx.deletedAt == null) {
+                    if (tx.isPaid) {
+                        balances = applyBalanceDelta(balances, tx, reverse = true)
+                    }
+                    tx.copy(deletedAt = now)
+                } else {
+                    tx
+                }
             }
-            state.withBalances(balances).copy(
-                transactions = state.transactions.map { if (it.id == id) it.copy(deletedAt = null) else it }
-            )
+            state.withBalances(balances).copy(transactions = updated)
+        }
+    }
+
+    fun restoreTransactions(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        mutate { state ->
+            var balances = state.toBalanceState()
+            val updated = state.transactions.map { tx ->
+                if (tx.id in idSet && tx.deletedAt != null) {
+                    if (tx.isPaid) {
+                        balances = applyBalanceDelta(balances, tx, reverse = false)
+                    }
+                    tx.copy(deletedAt = null)
+                } else {
+                    tx
+                }
+            }
+            state.withBalances(balances).copy(transactions = updated)
         }
     }
 

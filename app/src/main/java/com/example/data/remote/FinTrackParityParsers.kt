@@ -1,0 +1,857 @@
+package com.example.data.remote
+
+import com.example.data.model.AccountType
+import com.example.data.model.NetWorthSnapshotPoint
+import com.example.data.model.Recurrence
+import com.example.data.model.Transaction
+import com.example.data.model.TransactionType
+import com.example.domain.CashForecast
+import com.example.domain.ForecastDayItem
+import com.example.domain.ForecastDayPoint
+import com.example.domain.FormatUtils
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.round
+
+// --- Domain models for website parity features ---
+
+data class EndRecurringPreview(
+    val recurringGroupId: String,
+    val title: String,
+    val affectedCount: Int?,
+    val message: String,
+    val details: List<String> = emptyList()
+)
+
+data class AccountDeleteImpact(
+    val accountId: String,
+    val accountName: String,
+    val accountType: String?,
+    val balance: Double?,
+    val hasBalance: Boolean,
+    val linkedTransactionCount: Int?,
+    val recurringCount: Int?,
+    val message: String?,
+    val warning: String?,
+    val details: List<String> = emptyList()
+)
+
+data class SubscriptionSuggestion(
+    val id: String,
+    val name: String,
+    val amount: Double,
+    val category: String,
+    val recurrence: Recurrence,
+    val recurrenceLabel: String,
+    val occurrences: Int?,
+    val nextDate: String?,
+    val reason: String?
+)
+
+data class MonthReportField(
+    val label: String,
+    val value: String,
+    val isCurrency: Boolean = false,
+    val numericValue: Double? = null
+)
+
+data class MonthReportSection(
+    val title: String,
+    val fields: List<MonthReportField> = emptyList(),
+    val bullets: List<String> = emptyList()
+)
+
+data class MonthCloseReportData(
+    val month: String,
+    val headline: String? = null,
+    val summaryFields: List<MonthReportField> = emptyList(),
+    val sections: List<MonthReportSection> = emptyList(),
+    val existingCommentary: String? = null
+)
+
+data class AiUsageStatus(
+    val used: Int = 0,
+    val limit: Int? = null,
+    val remaining: Int? = null,
+    val resetAt: String? = null,
+    val label: String? = null
+) {
+    fun formattedShort(): String = when {
+        limit != null && limit > 0 -> "$used / $limit today"
+        remaining != null -> "$used used ($remaining left)"
+        else -> "$used today"
+    }
+}
+
+object FinTrackParityParsers {
+
+    private fun roundCents(v: Double): Double = round(v * 100.0) / 100.0
+
+    // --- Part 1: Server Forecast ---
+
+    fun parseServerForecast(
+        dto: ServerForecastResponseDto,
+        fallbackBuffer: Double,
+        fallbackBalance: Double
+    ): CashForecast {
+        val today = dto.today?.takeIf { it.isNotBlank() } ?: FormatUtils.torontoToday().toString()
+        val buffer = dto.buffer ?: fallbackBuffer
+        val startBalance = dto.startBalance ?: fallbackBalance
+        val rawDays = dto.days.orEmpty()
+
+        var prevBalance = startBalance
+        val days = rawDays.mapIndexed { idx, dayDto ->
+            val dayDate = dayDto.date?.takeIf { it.isNotBlank() }
+                ?: FormatUtils.parseDateOrNull(today)?.plusDays(idx.toLong())?.toString()
+                ?: today
+            val parsedItems = dayDto.items.orEmpty().map { itemDto ->
+                ForecastDayItem(
+                    title = itemDto.title?.takeIf { it.isNotBlank() }
+                        ?: itemDto.name?.takeIf { it.isNotBlank() }
+                        ?: itemDto.type?.replace('_', ' ')?.replaceFirstChar { it.uppercase() }
+                        ?: "Item",
+                    amount = roundCents(itemDto.amount),
+                    type = itemDto.type,
+                    estimated = itemDto.estimated == true
+                )
+            }
+            val itemSum = roundCents(parsedItems.sumOf { it.amount })
+            val delta = if (parsedItems.isNotEmpty()) {
+                itemSum
+            } else {
+                roundCents(dayDto.balance - prevBalance)
+            }
+            prevBalance = dayDto.balance
+            ForecastDayPoint(
+                date = dayDate,
+                balance = roundCents(dayDto.balance),
+                delta = delta,
+                items = parsedItems
+            )
+        }
+
+        val lowestFromDays = days.minByOrNull { it.balance }
+        val lowestBalance = dto.lowestPoint?.balance ?: lowestFromDays?.balance ?: startBalance
+        val lowestDate = dto.lowestPoint?.date?.takeIf { it.isNotBlank() }
+            ?: lowestFromDays?.date
+            ?: today
+        val safeToSpend = dto.safeToSpend ?: roundCents(max(0.0, lowestBalance - buffer))
+        val nextPayday = dto.nextPayday?.takeIf { it.isNotBlank() }
+
+        return CashForecast(
+            safeToSpend = roundCents(safeToSpend),
+            lowestBalance = roundCents(lowestBalance),
+            lowestDate = lowestDate,
+            buffer = roundCents(buffer),
+            isLow = lowestBalance < buffer,
+            nextPayday = nextPayday,
+            nextPayAmount = dto.planningAmount,
+            days = days,
+            incomeSource = dto.incomeSource?.takeIf { it.isNotBlank() },
+            planningAmount = dto.planningAmount,
+            expectedPayActive = dto.expectedPayActive,
+            isServerForecast = true,
+            isLocalFallbackWhileSignedIn = false
+        )
+    }
+
+    // --- Part 2: End Recurring Series Dry-Run ---
+
+    fun parseEndRecurringPreview(
+        recurringGroupId: String,
+        fallbackTitle: String,
+        element: JsonElement
+    ): EndRecurringPreview {
+        val obj = element as? JsonObject
+        if (obj == null) {
+            return EndRecurringPreview(
+                recurringGroupId = recurringGroupId,
+                title = fallbackTitle,
+                affectedCount = null,
+                message = "Stop future occurrences of \"$fallbackTitle\"?"
+            )
+        }
+        val title = obj.str("seriesName", "name", "title") ?: fallbackTitle
+        val count = obj.intVal(
+            "affectedCount", "deletedCount", "futureCount", "removedCount",
+            "wouldDelete", "wouldRemove", "count", "upcomingCount", "transactionsCount"
+        )
+        val details = mutableListOf<String>()
+        val itemsArr = obj.array("affected", "transactions", "upcoming", "items", "dates")
+        if (itemsArr != null) {
+            itemsArr.take(6).forEach { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }?.let { details.add(it) }
+                    is JsonObject -> {
+                        val dName = el.str("name", "title")
+                        val dDate = el.str("date", "due_date", "dueDate", "payment_date")
+                        val dAmt = el.doubleVal("amount")
+                        val line = listOfNotNull(
+                            dDate?.let { FormatUtils.formatShortDate(it) },
+                            dName,
+                            dAmt?.let { FormatUtils.formatCurrency(abs(it)) }
+                        ).joinToString(" • ")
+                        if (line.isNotBlank()) details.add(line)
+                    }
+                    else -> Unit
+                }
+            }
+            if (itemsArr.size > 6) {
+                details.add("+ ${itemsArr.size - 6} more scheduled occurrences")
+            }
+        }
+        val effectiveCount = count ?: itemsArr?.size
+        val customMessage = obj.str("message", "summary", "description")
+        val keptCount = obj.intVal("keptCount", "paidCount", "preservedCount", "historicalCount")
+        if (keptCount != null && keptCount > 0) {
+            details.add("$keptCount past/paid occurrence${if (keptCount == 1) "" else "s"} will be kept.")
+        }
+        val message = customMessage ?: when {
+            effectiveCount != null && effectiveCount > 0 ->
+                "This will end \"$title\" and remove $effectiveCount future scheduled occurrence${if (effectiveCount == 1) "" else "s"}."
+            effectiveCount == 0 ->
+                "No future unpaid occurrences remain for \"$title\". Ending the series will stop future scheduling."
+            else ->
+                "Ending \"$title\" will stop future recurring occurrences while keeping past history."
+        }
+        return EndRecurringPreview(
+            recurringGroupId = recurringGroupId,
+            title = title,
+            affectedCount = effectiveCount,
+            message = message,
+            details = details
+        )
+    }
+
+    // --- Part 3: Account Delete Impact ---
+
+    fun parseAccountDeleteImpact(
+        accountId: String,
+        fallbackName: String,
+        fallbackBalance: Double?,
+        element: JsonElement
+    ): AccountDeleteImpact {
+        val obj = element as? JsonObject
+        if (obj == null) {
+            val bal = fallbackBalance ?: 0.0
+            return AccountDeleteImpact(
+                accountId = accountId,
+                accountName = fallbackName,
+                accountType = null,
+                balance = fallbackBalance,
+                hasBalance = abs(bal) > 0.005,
+                linkedTransactionCount = null,
+                recurringCount = null,
+                message = null,
+                warning = null
+            )
+        }
+        val nestedAccount = obj.obj("account")
+        val name = obj.str("accountName", "name") ?: nestedAccount?.str("name") ?: fallbackName
+        val type = obj.str("accountType", "type") ?: nestedAccount?.str("type")
+        val balance = obj.doubleVal(
+            "balance", "currentBalance", "current_balance", "remainingBalance",
+            "totalRemaining", "total_remaining", "currentAmount", "current_amount"
+        ) ?: nestedAccount?.doubleVal("balance", "currentBalance", "totalRemaining", "currentAmount")
+            ?: fallbackBalance
+        val hasBalance = obj.boolVal("hasBalance", "nonZeroBalance")
+            ?: ((balance ?: 0.0).let { abs(it) > 0.005 })
+        val txCount = obj.intVal(
+            "transactionCount", "transactionsCount", "linkedTransactions",
+            "linkedTransactionCount", "expenseCount", "historyCount"
+        )
+        val recurringCount = obj.intVal(
+            "recurringCount", "activeRecurringCount", "subscriptionsCount", "scheduledCount"
+        )
+        val message = obj.str("message", "summary", "description")
+        val warning = obj.str("warning", "caution", "note")
+
+        val details = mutableListOf<String>()
+        if (balance != null) {
+            details.add("Current balance: ${FormatUtils.formatCurrency(balance)}")
+        }
+        if (txCount != null) {
+            details.add("$txCount linked transaction${if (txCount == 1) "" else "s"} will remain in history")
+        }
+        if (recurringCount != null && recurringCount > 0) {
+            details.add("$recurringCount recurring rule${if (recurringCount == 1) "" else "s"} or schedule${if (recurringCount == 1) "" else "s"} affected")
+        }
+        obj.array("impacts", "warnings", "details", "notes")?.forEach { el ->
+            (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { details.add(it) }
+        }
+
+        return AccountDeleteImpact(
+            accountId = accountId,
+            accountName = name,
+            accountType = type,
+            balance = balance,
+            hasBalance = hasBalance,
+            linkedTransactionCount = txCount,
+            recurringCount = recurringCount,
+            message = message,
+            warning = warning,
+            details = details.distinct()
+        )
+    }
+
+    // --- Part 4.1: Server Subscriptions ---
+
+    fun parseServerSubscriptions(element: JsonElement): List<Transaction> {
+        val arr: JsonArray = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element.array("subscriptions", "items", "rows", "data") ?: return emptyList()
+            else -> return emptyList()
+        }
+        return arr.mapIndexedNotNull { index, el ->
+            val obj = el as? JsonObject ?: return@mapIndexedNotNull null
+            val status = obj.str("status")?.lowercase()
+            val activeFlag = obj.boolVal("active", "isActive", "is_active")
+            if (status == "cancelled" || status == "canceled" || status == "inactive" || activeFlag == false) {
+                return@mapIndexedNotNull null
+            }
+            val rawId = obj.str("id", "recurringGroupId", "recurring_group_id", "seriesId")
+                ?: "server-sub-$index"
+            val groupId = obj.str("recurringGroupId", "recurring_group_id") ?: rawId
+            val name = obj.str("name", "title", "merchant", "description") ?: "Subscription"
+            val amount = obj.doubleVal("amount", "price", "cost", "averageAmount") ?: 0.0
+            val category = obj.str("category") ?: "Subscriptions"
+            val recRaw = obj.str("recurrence", "frequency", "cadence", "interval", "billingCycle") ?: "monthly"
+            val recurrence = Recurrence.fromKey(recRaw).let {
+                if (it == Recurrence.NONE) Recurrence.MONTHLY else it
+            }
+            val nextDate = obj.str(
+                "nextDate", "next_date", "nextDueDate", "next_due_date",
+                "dueDate", "due_date", "date", "lastDate", "last_date"
+            ) ?: FormatUtils.torontoToday().toString()
+            val accountId = obj.str("accountId", "account_id", "creditCardId", "fromAccountId") ?: "checking"
+            val accountName = obj.str("accountName", "account_name", "account", "fromAccount") ?: "Primary Checking"
+            val accountTypeStr = obj.str("accountType", "account_type", "fromAccountType")
+            val accountType = if (
+                obj.str("creditCardId") != null ||
+                accountTypeStr.equals("CREDIT_CARD", ignoreCase = true)
+            ) {
+                AccountType.CREDIT_CARD
+            } else {
+                AccountType.CHECKING
+            }
+            val notes = obj.str("notes") ?: ""
+
+            Transaction(
+                id = rawId,
+                name = name,
+                amount = abs(roundCents(amount)),
+                type = TransactionType.EXPENSE,
+                category = category,
+                date = nextDate.take(10),
+                accountId = accountId,
+                accountName = accountName,
+                accountType = accountType,
+                isPaid = false,
+                recurrence = recurrence,
+                recurringGroupId = groupId,
+                notes = notes
+            )
+        }
+    }
+
+    // --- Part 4.2: Subscription Suggestions ---
+
+    fun parseSubscriptionSuggestions(element: JsonElement): List<SubscriptionSuggestion> {
+        val arr: JsonArray = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element.array("suggestions", "alerts", "items", "data") ?: return emptyList()
+            else -> return emptyList()
+        }
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id", "suggestionId", "_id") ?: return@mapNotNull null
+            val name = obj.str("name", "merchant", "title", "description") ?: "Recurring Charge"
+            val amount = obj.doubleVal("amount", "averageAmount", "avgAmount", "estimatedAmount", "typicalAmount")
+                ?: 0.0
+            val category = obj.str("category") ?: "Subscriptions"
+            val recRaw = obj.str("recurrence", "cadence", "frequency", "interval") ?: "monthly"
+            val rec = Recurrence.fromKey(recRaw).let {
+                if (it == Recurrence.NONE) Recurrence.MONTHLY else it
+            }
+            val occurrences = obj.intVal("occurrences", "count", "matchCount", "chargesCount")
+            val nextDate = obj.str("nextDate", "next_date", "nextExpectedDate", "lastDate", "last_date")
+            val reason = obj.str("reason", "message", "summary", "detail")
+            SubscriptionSuggestion(
+                id = id,
+                name = name,
+                amount = abs(roundCents(amount)),
+                category = category,
+                recurrence = rec,
+                recurrenceLabel = rec.label,
+                occurrences = occurrences,
+                nextDate = nextDate?.take(10),
+                reason = reason
+            )
+        }
+    }
+
+    // --- Part 5: Server Net Worth History ---
+
+    fun parseServerNetWorthHistory(element: JsonElement): List<NetWorthSnapshotPoint> {
+        val arr: JsonArray = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element.array("history", "points", "months", "series", "data") ?: return emptyList()
+            else -> return emptyList()
+        }
+        return arr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val rawDate = obj.str("date", "month", "period", "asOf", "timestamp") ?: return@mapNotNull null
+            val normalizedDate = normalizeHistoryDate(rawDate)
+            val checking = obj.doubleVal("checking", "checkingBalance") ?: 0.0
+            val savings = obj.doubleVal("savings", "savingsBalance") ?: 0.0
+            val investments = obj.doubleVal("investments", "investmentsValue", "investmentBalance") ?: 0.0
+            val cards = obj.doubleVal("cards", "creditCards", "cardBalances") ?: 0.0
+            val debts = obj.doubleVal("debts", "debt", "debtBalance") ?: 0.0
+
+            val totalAssets = obj.doubleVal("totalAssets", "assets")
+                ?: roundCents(max(0.0, checking) + max(0.0, savings) + max(0.0, investments))
+            val totalLiabilities = obj.doubleVal("totalLiabilities", "liabilities")
+                ?: roundCents(abs(cards) + abs(debts) + max(0.0, -checking))
+            val netWorth = obj.doubleVal("netWorth", "net_worth", "value")
+                ?: roundCents(totalAssets - totalLiabilities)
+            val cashAndSavings = obj.doubleVal("cashAndSavings")
+                ?: roundCents(max(0.0, checking) + max(0.0, savings))
+
+            NetWorthSnapshotPoint(
+                date = normalizedDate,
+                netWorth = roundCents(netWorth),
+                totalAssets = roundCents(totalAssets),
+                totalLiabilities = roundCents(totalLiabilities),
+                investmentsValue = roundCents(investments),
+                cashAndSavings = roundCents(cashAndSavings)
+            )
+        }.sortedBy { it.date }
+    }
+
+    private fun normalizeHistoryDate(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.length >= 10 && trimmed[4] == '-' && trimmed[7] == '-' -> trimmed.take(10)
+            trimmed.length == 7 && trimmed[4] == '-' -> "$trimmed-01"
+            else -> trimmed
+        }
+    }
+
+    // --- Part 6: Month-End Report & Commentary ---
+
+    fun parseMonthCloseReport(month: String, element: JsonElement): MonthCloseReportData {
+        val obj = element as? JsonObject
+            ?: return MonthCloseReportData(
+                month = month,
+                headline = (element as? JsonPrimitive)?.contentOrNull
+            )
+
+        val summaryObj = obj.obj("summary", "totals", "overview", "cashflow", "cashFlow") ?: obj
+        val summaryFields = mutableListOf<MonthReportField>()
+
+        fun addMoney(label: String, vararg keys: String) {
+            val v = summaryObj.doubleVal(*keys) ?: obj.doubleVal(*keys) ?: return
+            summaryFields.add(
+                MonthReportField(
+                    label = label,
+                    value = FormatUtils.formatCurrency(v),
+                    isCurrency = true,
+                    numericValue = v
+                )
+            )
+        }
+
+        addMoney("Income", "totalIncome", "income", "incomeTotal")
+        addMoney("Expenses", "totalExpenses", "totalSpending", "expenses", "spending")
+        addMoney("Net Cash Flow", "netFlow", "netCashFlow", "net", "netSavings")
+        addMoney("Ending Checking", "endingChecking", "checkingBalance", "checking")
+        addMoney("Total Savings", "totalSavings", "savings", "savingsBalance")
+        addMoney("Total Debt", "totalDebt", "debt", "liabilities")
+        addMoney("Net Worth", "netWorth", "endingNetWorth")
+        addMoney("Net Worth Change", "netWorthChange", "netWorthDelta")
+
+        val savingsRate = summaryObj.doubleVal("savingsRate", "savingsRatePercent")
+            ?: obj.doubleVal("savingsRate", "savingsRatePercent")
+        if (savingsRate != null) {
+            val pct = if (abs(savingsRate) <= 1.0 && savingsRate != 0.0) savingsRate * 100.0 else savingsRate
+            summaryFields.add(
+                MonthReportField(
+                    label = "Savings Rate",
+                    value = String.format(Locale.US, "%.1f%%", pct)
+                )
+            )
+        }
+        val txCount = summaryObj.intVal("transactionCount", "transactionsCount", "count")
+            ?: obj.intVal("transactionCount", "transactionsCount")
+        if (txCount != null) {
+            summaryFields.add(MonthReportField(label = "Transactions", value = txCount.toString()))
+        }
+
+        val sections = mutableListOf<MonthReportSection>()
+        val handledKeys = setOf(
+            "month", "period", "headline", "title", "commentary", "aiCommentary",
+            "totalIncome", "income", "incomeTotal", "totalExpenses", "totalSpending", "expenses", "spending",
+            "netFlow", "netCashFlow", "net", "netSavings", "endingChecking", "checkingBalance", "checking",
+            "totalSavings", "savings", "savingsBalance", "totalDebt", "debt", "liabilities",
+            "netWorth", "endingNetWorth", "netWorthChange", "netWorthDelta",
+            "savingsRate", "savingsRatePercent", "transactionCount", "transactionsCount", "count",
+            "summary", "totals", "overview", "cashflow", "cashFlow"
+        )
+
+        // Category breakdown (array or map)
+        parseCategorySection(obj["categories"] ?: obj["categoryBreakdown"] ?: obj["byCategory"] ?: obj["spendingByCategory"])
+            ?.let { sections.add(it) }
+
+        // Top expenses / largest transactions
+        parseNamedListSection(
+            title = "Largest Expenses",
+            element = obj["topExpenses"] ?: obj["largestExpenses"] ?: obj["biggestExpenses"]
+        )?.let { sections.add(it) }
+
+        // Accounts / balances
+        parseNamedListSection(
+            title = "Accounts & Balances",
+            element = obj["accounts"] ?: obj["balances"] ?: obj["accountBalances"]
+        )?.let { sections.add(it) }
+
+        // Budgets
+        parseNamedListSection(
+            title = "Budget Performance",
+            element = obj["budgets"] ?: obj["budgetSummary"] ?: obj["budgetPerformance"]
+        )?.let { sections.add(it) }
+
+        // Goals / Debts progress
+        parseNamedListSection(
+            title = "Savings Goals",
+            element = obj["savingsGoals"] ?: obj["goals"]
+        )?.let { sections.add(it) }
+        parseNamedListSection(
+            title = "Debt Progress",
+            element = obj["debts"] ?: obj["debtProgress"]
+        )?.let { sections.add(it) }
+
+        // Highlights / insights / notes
+        val bulletKeys = listOf("highlights", "insights", "notes", "warnings", "flags", "achievements")
+        bulletKeys.forEach { key ->
+            val arr = obj.array(key) ?: return@forEach
+            val lines = arr.mapNotNull { formatJsonItemCompact(it) }
+            if (lines.isNotEmpty()) {
+                sections.add(MonthReportSection(title = prettifyKey(key), bullets = lines))
+            }
+        }
+
+        // Catch-all for any extra top-level sections we didn't explicitly map
+        val alreadyRendered = handledKeys + setOf(
+            "categories", "categoryBreakdown", "byCategory", "spendingByCategory",
+            "topExpenses", "largestExpenses", "biggestExpenses",
+            "accounts", "balances", "accountBalances",
+            "budgets", "budgetSummary", "budgetPerformance",
+            "savingsGoals", "goals", "debts", "debtProgress"
+        ) + bulletKeys
+
+        val extraFields = mutableListOf<MonthReportField>()
+        obj.forEach { (key, value) ->
+            if (key in alreadyRendered || value is JsonNull) return@forEach
+            when (value) {
+                is JsonPrimitive -> {
+                    val formatted = formatPrimitiveForKey(key, value)
+                    if (formatted != null) {
+                        extraFields.add(MonthReportField(label = prettifyKey(key), value = formatted))
+                    }
+                }
+                is JsonObject -> {
+                    val subFields = value.entries.mapNotNull { (k, v) ->
+                        val p = v as? JsonPrimitive ?: return@mapNotNull null
+                        val formatted = formatPrimitiveForKey(k, p) ?: return@mapNotNull null
+                        MonthReportField(label = prettifyKey(k), value = formatted)
+                    }
+                    if (subFields.isNotEmpty()) {
+                        sections.add(MonthReportSection(title = prettifyKey(key), fields = subFields))
+                    }
+                }
+                is JsonArray -> {
+                    val lines = value.mapNotNull { formatJsonItemCompact(it) }
+                    if (lines.isNotEmpty()) {
+                        sections.add(MonthReportSection(title = prettifyKey(key), bullets = lines.take(15)))
+                    }
+                }
+            }
+        }
+        if (extraFields.isNotEmpty()) {
+            sections.add(MonthReportSection(title = "Additional Details", fields = extraFields))
+        }
+
+        return MonthCloseReportData(
+            month = obj.str("month", "period") ?: month,
+            headline = obj.str("headline", "title", "status"),
+            summaryFields = summaryFields,
+            sections = sections,
+            existingCommentary = obj.str("commentary", "aiCommentary")
+        )
+    }
+
+    fun parseMonthCloseCommentary(element: JsonElement): String {
+        return when (element) {
+            is JsonPrimitive -> element.contentOrNull.orEmpty()
+            is JsonObject -> {
+                val direct = element.str(
+                    "commentary", "text", "summary", "reply", "analysis",
+                    "narrative", "advice", "message", "content"
+                )
+                if (!direct.isNullOrBlank()) {
+                    val bullets = element.array("highlights", "bullets", "tips", "recommendations")
+                        ?.mapNotNull { formatJsonItemCompact(it) }
+                        .orEmpty()
+                    if (bullets.isNotEmpty()) {
+                        direct + "\n\n" + bullets.joinToString("\n") { "• $it" }
+                    } else {
+                        direct
+                    }
+                } else {
+                    element.entries.mapNotNull { (k, v) ->
+                        when (v) {
+                            is JsonPrimitive -> v.contentOrNull?.takeIf { it.isNotBlank() }?.let { "${prettifyKey(k)}: $it" }
+                            is JsonArray -> v.mapNotNull { formatJsonItemCompact(it) }
+                                .takeIf { it.isNotEmpty() }
+                                ?.joinToString("\n") { "• $it" }
+                                ?.let { "${prettifyKey(k)}:\n$it" }
+                            else -> null
+                        }
+                    }.joinToString("\n\n").ifBlank { "No commentary returned for this month." }
+                }
+            }
+            is JsonArray -> element.mapNotNull { formatJsonItemCompact(it) }.joinToString("\n")
+        }.ifBlank { "No commentary returned for this month." }
+    }
+
+    // --- Part 7: AI Usage Today ---
+
+    fun parseAiUsage(element: JsonElement): AiUsageStatus {
+        val obj = element as? JsonObject ?: return AiUsageStatus()
+        val used = obj.intVal("used", "usedToday", "count", "requestsToday", "callsToday", "dailyUsed") ?: 0
+        val limit = obj.intVal("limit", "dailyLimit", "max", "maxPerDay", "quota")
+        val remaining = obj.intVal("remaining", "left", "remainingToday")
+            ?: limit?.let { max(0, it - used) }
+        val resetAt = obj.str("resetAt", "resetsAt", "resetTime", "nextReset")
+        val label = obj.str("label", "message", "status")
+        return AiUsageStatus(
+            used = used,
+            limit = limit,
+            remaining = remaining,
+            resetAt = resetAt,
+            label = label
+        )
+    }
+
+    // --- Lenient JSON Helpers ---
+
+    private fun parseCategorySection(element: JsonElement?): MonthReportSection? {
+        if (element == null || element is JsonNull) return null
+        val fields = mutableListOf<MonthReportField>()
+        when (element) {
+            is JsonArray -> {
+                element.forEach { el ->
+                    val o = el as? JsonObject ?: return@forEach
+                    val name = o.str("category", "name", "label") ?: return@forEach
+                    val amt = o.doubleVal("amount", "total", "spent", "value")
+                    val budget = o.doubleVal("budget", "limit", "monthlyLimit")
+                    val text = when {
+                        amt != null && budget != null && budget > 0.0 ->
+                            "${FormatUtils.formatCurrency(amt)} / ${FormatUtils.formatCurrency(budget)}"
+                        amt != null -> FormatUtils.formatCurrency(amt)
+                        else -> o.str("value") ?: ""
+                    }
+                    if (text.isNotBlank()) {
+                        fields.add(MonthReportField(label = name, value = text, isCurrency = true, numericValue = amt))
+                    }
+                }
+            }
+            is JsonObject -> {
+                element.forEach { (k, v) ->
+                    val num = (v as? JsonPrimitive)?.let { it.doubleOrNull ?: it.content.toDoubleOrNull() }
+                    if (num != null) {
+                        fields.add(
+                            MonthReportField(
+                                label = k,
+                                value = FormatUtils.formatCurrency(num),
+                                isCurrency = true,
+                                numericValue = num
+                            )
+                        )
+                    }
+                }
+            }
+            else -> Unit
+        }
+        return fields.takeIf { it.isNotEmpty() }?.let {
+            MonthReportSection(title = "Spending by Category", fields = it)
+        }
+    }
+
+    private fun parseNamedListSection(title: String, element: JsonElement?): MonthReportSection? {
+        if (element == null || element is JsonNull) return null
+        val fields = mutableListOf<MonthReportField>()
+        val bullets = mutableListOf<String>()
+        when (element) {
+            is JsonArray -> {
+                element.take(15).forEach { el ->
+                    when (el) {
+                        is JsonObject -> {
+                            val label = el.str("name", "title", "category", "accountName", "label")
+                            val amt = el.doubleVal(
+                                "amount", "balance", "currentBalance", "spent", "total",
+                                "totalRemaining", "currentAmount", "value", "change"
+                            )
+                            val limit = el.doubleVal("limit", "monthlyLimit", "budget", "targetAmount")
+                            val date = el.str("date", "due_date", "dueDate")
+                            if (label != null && amt != null) {
+                                val right = buildString {
+                                    append(FormatUtils.formatCurrency(amt))
+                                    if (limit != null && limit > 0.0) {
+                                        append(" / ")
+                                        append(FormatUtils.formatCurrency(limit))
+                                    }
+                                    if (!date.isNullOrBlank()) {
+                                        append(" (")
+                                        append(FormatUtils.formatShortDate(date.take(10)))
+                                        append(")")
+                                    }
+                                }
+                                fields.add(MonthReportField(label = label, value = right, isCurrency = true, numericValue = amt))
+                            } else {
+                                formatJsonItemCompact(el)?.let { bullets.add(it) }
+                            }
+                        }
+                        else -> formatJsonItemCompact(el)?.let { bullets.add(it) }
+                    }
+                }
+            }
+            is JsonObject -> {
+                element.forEach { (k, v) ->
+                    val prim = v as? JsonPrimitive ?: return@forEach
+                    val formatted = formatPrimitiveForKey(k, prim) ?: return@forEach
+                    fields.add(MonthReportField(label = prettifyKey(k), value = formatted))
+                }
+            }
+            else -> Unit
+        }
+        return if (fields.isNotEmpty() || bullets.isNotEmpty()) {
+            MonthReportSection(title = title, fields = fields, bullets = bullets)
+        } else null
+    }
+
+    private fun formatJsonItemCompact(el: JsonElement): String? = when (el) {
+        is JsonNull -> null
+        is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }
+        is JsonObject -> {
+            val title = el.str("title", "name", "category", "label")
+            val detail = el.str("detail", "description", "message", "text")
+            val amount = el.doubleVal("amount", "total", "balance", "value")
+            listOfNotNull(
+                title,
+                amount?.let { FormatUtils.formatCurrency(it) },
+                detail
+            ).filter { it.isNotBlank() }.joinToString(" — ").ifBlank { null }
+        }
+        is JsonArray -> el.mapNotNull { formatJsonItemCompact(it) }.joinToString(", ").ifBlank { null }
+    }
+
+    private fun formatPrimitiveForKey(key: String, p: JsonPrimitive): String? {
+        val raw = p.contentOrNull?.trim() ?: return null
+        if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return null
+        val lower = key.lowercase()
+        val num = p.doubleOrNull ?: raw.toDoubleOrNull()
+        if (num != null) {
+            return when {
+                lower.contains("percent") || lower.contains("rate") ->
+                    String.format(Locale.US, "%.1f%%", num)
+                lower.contains("count") || lower.contains("days") || lower.contains("number") ->
+                    num.toInt().toString()
+                lower.contains("amount") || lower.contains("total") || lower.contains("balance") ||
+                    lower.contains("income") || lower.contains("spend") || lower.contains("expense") ||
+                    lower.contains("net") || lower.contains("debt") || lower.contains("saving") ||
+                    lower.contains("cash") || lower.contains("delta") || lower.contains("change") ->
+                    FormatUtils.formatCurrency(num)
+                else -> raw
+            }
+        }
+        return when (p.booleanOrNull) {
+            true -> "Yes"
+            false -> "No"
+            null -> raw
+        }
+    }
+
+    private fun prettifyKey(key: String): String {
+        val spaced = key
+            .replace('_', ' ')
+            .replace(Regex("([a-z])([A-Z])"), "$1 $2")
+            .trim()
+        return spaced.split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part ->
+                part.replaceFirstChar { it.uppercase() }
+            }
+    }
+
+    private fun JsonObject.str(vararg keys: String): String? {
+        for (k in keys) {
+            val v = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!v.isNullOrEmpty() && !v.equals("null", ignoreCase = true)) return v
+        }
+        return null
+    }
+
+    private fun JsonObject.doubleVal(vararg keys: String): Double? {
+        for (k in keys) {
+            val prim = this[k] as? JsonPrimitive ?: continue
+            val d = prim.doubleOrNull ?: prim.contentOrNull?.trim()?.toDoubleOrNull()
+            if (d != null) return d
+        }
+        return null
+    }
+
+    private fun JsonObject.intVal(vararg keys: String): Int? {
+        for (k in keys) {
+            val prim = this[k] as? JsonPrimitive ?: continue
+            val i = prim.intOrNull ?: prim.doubleOrNull?.toInt() ?: prim.contentOrNull?.trim()?.toIntOrNull()
+            if (i != null) return i
+        }
+        return null
+    }
+
+    private fun JsonObject.boolVal(vararg keys: String): Boolean? {
+        for (k in keys) {
+            val prim = this[k] as? JsonPrimitive ?: continue
+            val b = prim.booleanOrNull
+            if (b != null) return b
+        }
+        return null
+    }
+
+    private fun JsonObject.array(vararg keys: String): JsonArray? {
+        for (k in keys) {
+            val a = this[k] as? JsonArray
+            if (a != null) return a
+        }
+        return null
+    }
+
+    private fun JsonObject.obj(vararg keys: String): JsonObject? {
+        for (k in keys) {
+            val o = this[k] as? JsonObject
+            if (o != null) return o
+        }
+        return null
+    }
+}

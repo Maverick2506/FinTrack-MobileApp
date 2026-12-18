@@ -49,10 +49,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +96,7 @@ import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
 
@@ -138,9 +141,24 @@ fun SubscriptionsScreen(
     onAddRecurringExpense: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {}
 ) {
-    val summary = remember(uiState.recurringExpenses, uiState.billReminderLeadDays) {
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
+
+    LaunchedEffect(isSignedIn) {
+        if (isSignedIn) {
+            viewModel.refreshSubscriptions()
+        }
+    }
+
+    val subscriptionsSource = if (isSignedIn && uiState.serverSubscriptions != null) {
+        uiState.serverSubscriptions
+    } else {
+        uiState.recurringExpenses
+    }
+
+    val summary = remember(subscriptionsSource, uiState.billReminderLeadDays) {
         SubscriptionAnalyticsEngine.analyze(
-            recurringExpenses = uiState.recurringExpenses,
+            recurringExpenses = subscriptionsSource,
             leadDays = uiState.billReminderLeadDays
         )
     }

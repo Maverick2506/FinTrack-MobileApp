@@ -90,6 +90,10 @@ import com.example.ui.theme.Zinc500
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.AccountCloseDialog
+import com.example.ui.components.CloseAccountKind
+import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
 import kotlin.math.max
@@ -105,6 +109,8 @@ fun DebtsScreen(
     uiState: FinTrackUiState,
     viewModel: FinTrackViewModel
 ) {
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
     val allDebts = uiState.snapshot.debts
     val activeDebts = remember(allDebts) { allDebts.filter { it.isActive && it.totalRemaining > 0.0 } }
     val archivedDebts = remember(allDebts) { allDebts.filter { !it.isActive || it.totalRemaining <= 0.0 } }
@@ -118,6 +124,7 @@ fun DebtsScreen(
     var editingDebt by remember { mutableStateOf<Debt?>(null) }
     var payingDebt by remember { mutableStateOf<Debt?>(null) }
     var syncingDebt by remember { mutableStateOf<Debt?>(null) }
+    var closingDebt by remember { mutableStateOf<Debt?>(null) }
     var showArchived by remember { mutableStateOf(false) }
 
     val totalRemaining = activeDebts.sumOf { max(0.0, it.totalRemaining) }
@@ -312,7 +319,13 @@ fun DebtsScreen(
                                         }) {
                                             Icon(Icons.Outlined.Edit, contentDescription = "Edit ${debt.name}", tint = Zinc400, modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { viewModel.deleteDebt(debt.id) }) {
+                                        IconButton(
+                                            onClick = {
+                                                if (isSignedIn) closingDebt = debt
+                                                else viewModel.deleteDebt(debt.id)
+                                            },
+                                            modifier = Modifier.testTag("delete_debt_${debt.id}")
+                                        ) {
                                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete ${debt.name}", tint = Zinc500, modifier = Modifier.size(18.dp))
                                         }
                                     }
@@ -482,7 +495,10 @@ fun DebtsScreen(
                                                 Text(d.name, style = MaterialTheme.typography.titleSmall, color = Zinc300)
                                                 Text("${FormatUtils.formatCurrency(d.totalAmount, false)} paid in full", style = MaterialTheme.typography.labelSmall, color = Emerald400)
                                             }
-                                            IconButton(onClick = { viewModel.deleteDebt(d.id) }) {
+                                            IconButton(onClick = {
+                                                if (isSignedIn) closingDebt = d
+                                                else viewModel.deleteDebt(d.id)
+                                            }) {
                                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete ${d.name}", tint = Zinc500, modifier = Modifier.size(18.dp))
                                             }
                                         }
@@ -558,6 +574,18 @@ fun DebtsScreen(
             allowZero = true,
             onDismiss = { syncingDebt = null },
             onConfirm = { viewModel.syncDebt(debt.id, it) }
+        )
+    }
+
+    closingDebt?.let { debt ->
+        AccountCloseDialog(
+            accountId = debt.id,
+            accountName = debt.name,
+            currentBalance = debt.totalRemaining,
+            kind = CloseAccountKind.DEBT,
+            viewModel = viewModel,
+            onDismiss = { closingDebt = null },
+            onArchive = { viewModel.deleteDebt(debt.id) }
         )
     }
 }

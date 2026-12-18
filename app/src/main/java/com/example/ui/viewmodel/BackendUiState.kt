@@ -1,7 +1,15 @@
 package com.example.ui.viewmodel
 
+import com.example.data.model.NetWorthSnapshotPoint
+import com.example.data.model.Transaction
 import com.example.data.remote.AdvisorMessage
+import com.example.data.remote.AiUsageStatus
 import com.example.data.remote.FinancialAdviceCardData
+import com.example.data.remote.MonthCloseReportData
+import com.example.data.remote.SubscriptionSuggestion
+import com.example.domain.CashForecast
+import com.example.domain.FormatUtils
+import java.time.YearMonth
 
 enum class AuthMode {
     NEEDS_LOGIN,
@@ -29,4 +37,24 @@ data class AdvisorUiState(
     val financialAdvice: FinancialAdviceCardData? = null,
     val isLoadingAdvice: Boolean = false,
     val adviceError: String? = null
+)
+
+data class MonthReportUiState(
+    val selectedMonth: YearMonth = FormatUtils.torontoYearMonth(),
+    val isLoading: Boolean = false,
+    val report: MonthCloseReportData? = null,
+    val error: String? = null,
+    val isLoadingCommentary: Boolean = false,
+    val commentary: String? = null,
+    val commentaryError: String? = null
+)
+
+data class ServerParityState(
+    val serverForecast: CashForecast? = null,
+    val forecastFallbackActive: Boolean = false,
+    val serverSubscriptions: List<Transaction>? = null,
+    val subscriptionSuggestions: List<SubscriptionSuggestion> = emptyList(),
+    val serverNetWorthHistory: List<NetWorthSnapshotPoint>? = null,
+    val forecastEstimateIncome: Boolean = true,
+    val aiUsage: AiUsageStatus? = null
 )

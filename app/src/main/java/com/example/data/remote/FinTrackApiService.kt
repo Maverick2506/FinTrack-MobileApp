@@ -1,14 +1,18 @@
 package com.example.data.remote
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.QueryMap
 
 /**
  * Retrofit API contract matching https://github.com/Maverick2506/Fintrack-backend.
@@ -27,13 +31,18 @@ interface FinTrackApiService {
     @POST("auth/sign-out-all")
     suspend fun signOutAll(): SignOutAllResponse
 
-    // --- Dashboard & Checking ---
+    // --- Dashboard, Forecast & Checking ---
 
     @GET("dashboard")
     suspend fun getDashboard(
         @Query("year") year: Int? = null,
         @Query("month") month: Int? = null
     ): DashboardResponseDto
+
+    @GET("forecast")
+    suspend fun getForecast(
+        @Query("days") days: Int = 60
+    ): ServerForecastResponseDto
 
     @PUT("checking")
     suspend fun updateChecking(@Body request: UpdateCheckingRequest): CheckingAccountDto
@@ -62,8 +71,23 @@ interface FinTrackApiService {
     @DELETE("expenses/{id}")
     suspend fun deleteExpense(@Path("id") id: String): Response<Unit>
 
+    @POST("expenses/bulk-delete")
+    suspend fun bulkDeleteExpenses(@Body request: BulkDeleteExpensesRequest): JsonElement
+
     @POST("expenses/restore")
     suspend fun restoreExpenses(@Body request: RestoreExpensesRequest): JsonElement
+
+    @POST("recurring/{recurringGroupId}/end")
+    suspend fun endRecurringSeries(
+        @Path("recurringGroupId") recurringGroupId: String,
+        @Body request: JsonObject = JsonObject(emptyMap())
+    ): JsonElement
+
+    @Headers("Accept: text/csv, */*")
+    @GET("expenses/export.csv")
+    suspend fun exportExpensesCsv(
+        @QueryMap filters: Map<String, String> = emptyMap()
+    ): Response<ResponseBody>
 
     @POST("paycheques")
     suspend fun createPaycheque(@Body request: CreatePaychequeRequest): JsonElement
@@ -137,7 +161,7 @@ interface FinTrackApiService {
         @Body request: PaymentAmountRequest
     ): SavingsGoalDto
 
-    // --- Account Reconcile ---
+    // --- Account Reconcile & Close Flow ---
 
     @POST("accounts/{id}/reconcile")
     suspend fun reconcileAccount(
@@ -145,11 +169,61 @@ interface FinTrackApiService {
         @Body request: ReconcileAccountRequest
     ): JsonElement
 
-    // --- Subscriptions ---
+    @GET("accounts/{id}/delete-impact")
+    suspend fun getAccountDeleteImpact(@Path("id") id: String): JsonElement
+
+    @POST("accounts/{id}/final-payment")
+    suspend fun accountFinalPayment(
+        @Path("id") id: String,
+        @Body request: JsonObject = JsonObject(emptyMap())
+    ): JsonElement
+
+    @POST("accounts/{id}/adjust-to-zero")
+    suspend fun accountAdjustToZero(
+        @Path("id") id: String,
+        @Body request: AdjustToZeroRequest
+    ): JsonElement
+
+    // --- Subscriptions & Alerts ---
+
+    @GET("subscriptions")
+    suspend fun getSubscriptions(): JsonElement
 
     @POST("subscriptions/{recurringGroupId}/cancel")
     suspend fun cancelSubscription(
         @Path("recurringGroupId") recurringGroupId: String
+    ): JsonElement
+
+    @GET("alerts/subscription-suggestions")
+    suspend fun getSubscriptionSuggestions(): JsonElement
+
+    @POST("alerts/subscription-suggestions/{id}/accept")
+    suspend fun acceptSubscriptionSuggestion(
+        @Path("id") id: String,
+        @Body request: JsonObject = JsonObject(emptyMap())
+    ): JsonElement
+
+    @POST("alerts/subscription-suggestions/{id}/dismiss")
+    suspend fun dismissSubscriptionSuggestion(
+        @Path("id") id: String,
+        @Body request: JsonObject = JsonObject(emptyMap())
+    ): JsonElement
+
+    // --- Net Worth History & Month-End Reports ---
+
+    @GET("net-worth-history")
+    suspend fun getNetWorthHistory(
+        @Query("months") months: Int = 12
+    ): JsonElement
+
+    @GET("reports/month-close")
+    suspend fun getMonthCloseReport(
+        @Query("month") month: String
+    ): JsonElement
+
+    @GET("reports/month-close/commentary")
+    suspend fun getMonthCloseCommentary(
+        @Query("month") month: String
     ): JsonElement
 
     // --- Rules & Budgets ---
@@ -188,6 +262,15 @@ interface FinTrackApiService {
 
     @PUT("settings/forecast-buffer")
     suspend fun setForecastBuffer(@Body request: SetForecastBufferRequest): ForecastBufferDto
+
+    @GET("settings/forecast-estimate-income")
+    suspend fun getForecastEstimateIncome(): ForecastEstimateIncomeDto
+
+    @PUT("settings/forecast-estimate-income")
+    suspend fun setForecastEstimateIncome(@Body request: ForecastEstimateIncomeDto): ForecastEstimateIncomeDto
+
+    @GET("settings/ai-usage")
+    suspend fun getAiUsage(): JsonElement
 
     @GET("settings/pay")
     suspend fun getPaySettings(): PaySettingsDto

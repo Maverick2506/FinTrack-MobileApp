@@ -23,10 +23,14 @@ import com.example.data.model.SavingsGoal
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.data.model.isAdjustment
+import com.example.data.remote.AccountDeleteImpact
 import com.example.data.remote.AdvisorMessage
+import com.example.data.remote.AiUsageStatus
+import com.example.data.remote.EndRecurringPreview
 import com.example.data.remote.FinTrackBackendSync
 import com.example.data.remote.FinTrackRemoteClient
 import com.example.data.remote.SecureAuthStore
+import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.BillReminderEngine
 import com.example.domain.BudgetAlert
 import com.example.domain.BudgetAlertEngine
@@ -42,6 +46,8 @@ import com.example.notifications.BudgetNotificationHelper
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -74,8 +80,12 @@ data class MonthlyTrendPoint(
 
 data class SnackbarNotice(
     val message: String,
-    val undoTransactionId: String? = null
-)
+    val undoTransactionId: String? = null,
+    val undoTransactionIds: List<String> = emptyList()
+) {
+    val effectiveUndoIds: List<String>
+        get() = if (undoTransactionIds.isNotEmpty()) undoTransactionIds else listOfNotNull(undoTransactionId)
+}
 
 data class BiometricLockState(
     val isEnabled: Boolean = true,
@@ -94,6 +104,11 @@ data class FinTrackUiState(
     val monthTransactions: List<Transaction> = emptyList(),
     val upcomingBills: List<Transaction> = emptyList(),
     val recurringExpenses: List<Transaction> = emptyList(),
+    val serverSubscriptions: List<Transaction>? = null,
+    val subscriptionSuggestions: List<SubscriptionSuggestion> = emptyList(),
+    val serverNetWorthHistory: List<NetWorthSnapshotPoint>? = null,
+    val forecastEstimateIncome: Boolean = true,
+    val aiUsage: AiUsageStatus? = null,
     val monthIncome: Double = 0.0,
     val monthExpenses: Double = 0.0,
     val monthNet: Double = 0.0,
@@ -152,6 +167,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     private val _advisorState = MutableStateFlow(AdvisorUiState())
     val advisorState: StateFlow<AdvisorUiState> = _advisorState.asStateFlow()
+
+    private val _serverParityState = MutableStateFlow(ServerParityState())
+    val serverParityState: StateFlow<ServerParityState> = _serverParityState.asStateFlow()
+
+    private val _monthReportState = MutableStateFlow(MonthReportUiState())
+    val monthReportState: StateFlow<MonthReportUiState> = _monthReportState.asStateFlow()
 
     private var syncJob: Job? = null
     private var lastBackgroundedAtMs: Long? = null
@@ -324,23 +345,41 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         notify("Auto-relock set to $label")
     }
 
-    val uiState: StateFlow<FinTrackUiState> = combine(
-        repository.snapshot,
-        _selectedMonth,
+    private val localUiFlagsFlow = combine(
         _dismissedAlertKeys,
         _dismissedReminderKeys,
         _hasNotificationPermission
-    ) { snapshot, month, dismissedAlerts, dismissedReminders, hasPerm ->
-        computeUiState(snapshot, month, dismissedAlerts, dismissedReminders, hasPerm)
+    ) { dismissedAlerts, dismissedReminders, hasPerm ->
+        Triple(dismissedAlerts, dismissedReminders, hasPerm)
+    }
+
+    val uiState: StateFlow<FinTrackUiState> = combine(
+        repository.snapshot,
+        _selectedMonth,
+        localUiFlagsFlow,
+        _serverParityState,
+        _connectionState
+    ) { snapshot, month, flags, parity, conn ->
+        computeUiState(
+            snapshot = snapshot,
+            month = month,
+            dismissedKeys = flags.first,
+            dismissedReminderKeys = flags.second,
+            hasNotificationPermission = flags.third,
+            parity = parity,
+            isSignedIn = conn.authMode == AuthMode.CONNECTED
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = computeUiState(
-            repository.snapshot.value,
-            _selectedMonth.value,
-            emptySet(),
-            emptySet(),
-            _hasNotificationPermission.value
+            snapshot = repository.snapshot.value,
+            month = _selectedMonth.value,
+            dismissedKeys = emptySet(),
+            dismissedReminderKeys = emptySet(),
+            hasNotificationPermission = _hasNotificationPermission.value,
+            parity = _serverParityState.value,
+            isSignedIn = initialMode == AuthMode.CONNECTED
         )
     )
 
@@ -445,6 +484,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         _connectionState.value.authMode == AuthMode.CONNECTED && backend.isAuthenticated()
 
     private fun handleSessionExpired() {
+        _serverParityState.value = ServerParityState()
+        _monthReportState.value = MonthReportUiState()
         _connectionState.update {
             it.copy(
                 authMode = AuthMode.NEEDS_LOGIN,
@@ -554,6 +595,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun continueOffline() {
         backend.setOfflineMode(true)
+        _serverParityState.value = ServerParityState()
+        _monthReportState.value = MonthReportUiState()
         _connectionState.update {
             it.copy(authMode = AuthMode.OFFLINE_LOCAL, authError = null, syncError = null)
         }
@@ -569,6 +612,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     fun signOut() {
         backend.signOutLocal()
         _advisorState.value = AdvisorUiState()
+        _serverParityState.value = ServerParityState()
+        _monthReportState.value = MonthReportUiState()
         _connectionState.update {
             it.copy(
                 authMode = AuthMode.NEEDS_LOGIN,
@@ -585,6 +630,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             backend.signOutAllDevices()
                 .onSuccess {
                     _advisorState.value = AdvisorUiState()
+                    _serverParityState.value = ServerParityState()
+                    _monthReportState.value = MonthReportUiState()
                     _connectionState.update {
                         it.copy(
                             authMode = AuthMode.NEEDS_LOGIN,
@@ -598,6 +645,49 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 .onFailure { err ->
                     notify(backend.formatError(err))
                 }
+        }
+    }
+
+    private suspend fun refreshServerParityData(includeSettingsAndUsage: Boolean) {
+        if (!isConnected()) return
+        val snap = repository.snapshot.value
+        coroutineScope {
+            val forecastDef = async {
+                backend.fetchServerForecast(
+                    days = 60,
+                    fallbackBuffer = snap.settings.forecastBuffer,
+                    fallbackBalance = snap.settings.checkingBalance
+                )
+            }
+            val subsDef = async { backend.fetchServerSubscriptions() }
+            val suggestionsDef = async { backend.fetchSubscriptionSuggestions() }
+            val netWorthDef = async { backend.fetchServerNetWorthHistory(months = 12) }
+            val estIncomeDef = if (includeSettingsAndUsage) {
+                async { backend.fetchForecastEstimateIncome() }
+            } else null
+            val aiUsageDef = if (includeSettingsAndUsage) {
+                async { backend.fetchAiUsage() }
+            } else null
+
+            val forecastRes = forecastDef.await()
+            val subsRes = subsDef.await()
+            val suggestionsRes = suggestionsDef.await()
+            val netWorthRes = netWorthDef.await()
+            val estIncomeRes = estIncomeDef?.await()
+            val aiUsageRes = aiUsageDef?.await()
+
+            _serverParityState.update { current ->
+                current.copy(
+                    serverForecast = forecastRes.getOrNull(),
+                    forecastFallbackActive = forecastRes.isFailure,
+                    serverSubscriptions = subsRes.getOrElse { current.serverSubscriptions },
+                    subscriptionSuggestions = suggestionsRes.getOrElse { current.subscriptionSuggestions },
+                    serverNetWorthHistory = netWorthRes.getOrElse { current.serverNetWorthHistory },
+                    forecastEstimateIncome = estIncomeRes?.getOrElse { current.forecastEstimateIncome }
+                        ?: current.forecastEstimateIncome,
+                    aiUsage = aiUsageRes?.getOrElse { current.aiUsage } ?: current.aiUsage
+                )
+            }
         }
     }
 
@@ -623,6 +713,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     if (hasAnyBalance && mergedSnapshot.settings.netWorthHistory.none { it.date == todayKey }) {
                         repository.recordTodayNetWorthSnapshot()
                     }
+                    refreshServerParityData(includeSettingsAndUsage = true)
                     _connectionState.update {
                         it.copy(
                             isSyncing = false,
@@ -643,12 +734,13 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private fun runMutation(
         successMessage: String,
         undoTxId: String? = null,
+        undoTxIds: List<String> = emptyList(),
         localAction: () -> Unit,
         remoteAction: suspend () -> Result<Unit>
     ) {
         if (!isConnected()) {
             localAction()
-            notify(successMessage, undoTxId = undoTxId)
+            notify(successMessage, undoTxId = undoTxId, undoTxIds = undoTxIds)
             return
         }
         viewModelScope.launch {
@@ -659,6 +751,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     backend.fetchFullSnapshot(currentSnapshot)
                         .onSuccess { fresh ->
                             repository.mergeRemoteSnapshot(fresh)
+                            refreshServerParityData(includeSettingsAndUsage = false)
                             _connectionState.update {
                                 it.copy(
                                     isSyncing = false,
@@ -668,9 +761,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                         .onFailure {
+                            refreshServerParityData(includeSettingsAndUsage = false)
                             _connectionState.update { s -> s.copy(isSyncing = false) }
                         }
-                    notify(successMessage, undoTxId = undoTxId)
+                    notify(successMessage, undoTxId = undoTxId, undoTxIds = undoTxIds)
                 }
                 .onFailure { err ->
                     val msg = backend.formatError(err)
@@ -707,6 +801,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     _advisorState.update {
                         it.copy(messages = it.messages + aiMsg, isSending = false, error = null)
                     }
+                    refreshAiUsage()
                 }
                 .onFailure { err ->
                     _advisorState.update {
@@ -732,6 +827,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     _advisorState.update {
                         it.copy(financialAdvice = advice, isLoadingAdvice = false, adviceError = null)
                     }
+                    refreshAiUsage()
                 }
                 .onFailure { err ->
                     _advisorState.update {
@@ -748,7 +844,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         month: YearMonth,
         dismissedKeys: Set<String>,
         dismissedReminderKeys: Set<String>,
-        hasNotificationPermission: Boolean
+        hasNotificationPermission: Boolean,
+        parity: ServerParityState,
+        isSignedIn: Boolean
     ): FinTrackUiState {
         val activeTx = snapshot.transactions.filter { it.deletedAt == null }
         val trashedTx = snapshot.transactions.filter { it.deletedAt != null }
@@ -807,7 +905,15 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             .sumOf { it.totalRemaining }
         val totalCards = snapshot.creditCards.sumOf { max(0.0, it.currentBalance) }
         val netWorth = checking + totalSavings + totalInvestments - totalDebt - totalCards
-        val forecast = ForecastEngine.compute(snapshot.settings, activeTx)
+
+        val forecast = if (isSignedIn && parity.serverForecast != null) {
+            parity.serverForecast
+        } else {
+            ForecastEngine.compute(snapshot.settings, activeTx).copy(
+                isServerForecast = false,
+                isLocalFallbackWhileSignedIn = isSignedIn && parity.forecastFallbackActive
+            )
+        }
 
         val threshold = snapshot.settings.budgetWarningThresholdPercent
         val budgetAlerts = BudgetAlertEngine.evaluate(
@@ -834,6 +940,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             monthTransactions = monthTx,
             upcomingBills = upcomingBills,
             recurringExpenses = recurringExpenses,
+            serverSubscriptions = if (isSignedIn) parity.serverSubscriptions else null,
+            subscriptionSuggestions = if (isSignedIn) parity.subscriptionSuggestions else emptyList(),
+            serverNetWorthHistory = if (isSignedIn) parity.serverNetWorthHistory else null,
+            forecastEstimateIncome = parity.forecastEstimateIncome,
+            aiUsage = if (isSignedIn) parity.aiUsage else null,
             monthIncome = monthIncome,
             monthExpenses = monthExpenses,
             monthNet = monthIncome - monthExpenses,
@@ -884,9 +995,13 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun notify(message: String, undoTxId: String? = null) {
+    private fun notify(
+        message: String,
+        undoTxId: String? = null,
+        undoTxIds: List<String> = emptyList()
+    ) {
         viewModelScope.launch {
-            _notices.emit(SnackbarNotice(message, undoTxId))
+            _notices.emit(SnackbarNotice(message, undoTxId, undoTxIds))
         }
     }
 
@@ -1051,14 +1166,62 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun restoreTransaction(id: String) {
-        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
+        restoreTransactions(listOf(id))
+    }
+
+    fun restoreTransactions(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val label = if (ids.size == 1) "Transaction restored" else "Restored ${ids.size} transactions"
         runMutation(
-            successMessage = "Transaction restored",
-            localAction = { repository.restoreTransaction(id) },
-            remoteAction = {
-                if (tx != null) backend.restoreTransaction(tx)
-                else Result.failure(IllegalArgumentException("Transaction not found"))
+            successMessage = label,
+            localAction = { repository.restoreTransactions(ids) },
+            remoteAction = { backend.restoreTransactions(ids) }
+        )
+    }
+
+    fun bulkDeleteTransactions(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val label = if (ids.size == 1) "Moved 1 transaction to Trash" else "Moved ${ids.size} transactions to Trash"
+        runMutation(
+            successMessage = label,
+            undoTxIds = ids,
+            localAction = { repository.softDeleteTransactions(ids) },
+            remoteAction = { backend.bulkDeleteTransactions(ids) }
+        )
+    }
+
+    suspend fun previewEndRecurringSeries(
+        recurringGroupId: String,
+        title: String
+    ): Result<EndRecurringPreview> {
+        if (!isConnected()) {
+            val futureCount = repository.snapshot.value.transactions.count {
+                it.deletedAt == null &&
+                    it.recurringGroupId == recurringGroupId &&
+                    !it.isPaid
             }
+            return Result.success(
+                EndRecurringPreview(
+                    recurringGroupId = recurringGroupId,
+                    title = title,
+                    affectedCount = futureCount,
+                    message = "Stop future recurrence for \"$title\" on this device?"
+                )
+            )
+        }
+        return backend.previewEndRecurringSeries(recurringGroupId, title)
+    }
+
+    fun confirmEndRecurringSeries(recurringGroupId: String, title: String) {
+        runMutation(
+            successMessage = "Ended repeating series: $title",
+            localAction = {
+                val matches = repository.snapshot.value.transactions.filter {
+                    it.deletedAt == null && it.recurringGroupId == recurringGroupId
+                }
+                matches.forEach { repository.cancelSubscription(it.id) }
+            },
+            remoteAction = { backend.endRecurringSeries(recurringGroupId) }
         )
     }
 
@@ -1081,16 +1244,277 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun cancelSubscription(id: String) {
-        val tx = uiState.value.recurringExpenses.firstOrNull { it.id == id }
+        val serverSub = _serverParityState.value.serverSubscriptions?.firstOrNull {
+            it.id == id || it.recurringGroupId == id
+        }
+        val localTx = uiState.value.recurringExpenses.firstOrNull { it.id == id || it.recurringGroupId == id }
+        val cancelKey = serverSub?.id ?: localTx?.recurringGroupId ?: id
         runMutation(
             successMessage = "Subscription recurrence stopped",
-            localAction = { repository.cancelSubscription(id) },
-            remoteAction = {
-                if (tx != null) backend.cancelSubscription(tx)
-                else Result.failure(IllegalArgumentException("Subscription not found"))
-            }
+            localAction = { repository.cancelSubscription(localTx?.id ?: id) },
+            remoteAction = { backend.cancelSubscriptionById(cancelKey) }
         )
     }
+
+    fun refreshSubscriptions() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            backend.fetchServerSubscriptions().onSuccess { subs ->
+                _serverParityState.update { it.copy(serverSubscriptions = subs) }
+            }
+        }
+    }
+
+    fun acceptSubscriptionSuggestion(suggestion: SubscriptionSuggestion) {
+        if (!isConnected()) return
+        runMutation(
+            successMessage = "Added ${suggestion.name} as a subscription",
+            localAction = {},
+            remoteAction = { backend.acceptSubscriptionSuggestion(suggestion.id) }
+        )
+    }
+
+    fun dismissSubscriptionSuggestion(suggestion: SubscriptionSuggestion) {
+        if (!isConnected()) return
+        runMutation(
+            successMessage = "Dismissed suggestion for ${suggestion.name}",
+            localAction = {},
+            remoteAction = { backend.dismissSubscriptionSuggestion(suggestion.id) }
+        )
+    }
+
+    // --- Part 3: Account Close Impact & Payoff / Adjust to $0 ---
+
+    suspend fun fetchAccountDeleteImpact(
+        accountId: String,
+        accountName: String,
+        balance: Double?
+    ): Result<AccountDeleteImpact> {
+        if (!isConnected()) {
+            return Result.success(
+                AccountDeleteImpact(
+                    accountId = accountId,
+                    accountName = accountName,
+                    accountType = null,
+                    balance = balance,
+                    hasBalance = (balance ?: 0.0) != 0.0,
+                    linkedTransactionCount = null,
+                    recurringCount = null,
+                    message = "Remove $accountName from your offline workspace?",
+                    warning = null
+                )
+            )
+        }
+        return backend.fetchAccountDeleteImpact(accountId, accountName, balance)
+    }
+
+    fun executeAccountFinalPayment(accountId: String, accountName: String) {
+        if (!isConnected()) return
+        runMutation(
+            successMessage = "Final payment completed for $accountName",
+            localAction = {},
+            remoteAction = { backend.accountFinalPayment(accountId) }
+        )
+    }
+
+    fun executeAccountAdjustToZero(accountId: String, accountName: String, reason: String) {
+        if (!isConnected()) return
+        runMutation(
+            successMessage = "$accountName adjusted to $0",
+            localAction = {},
+            remoteAction = { backend.accountAdjustToZero(accountId, reason) }
+        )
+    }
+
+    // --- Part 5: Net Worth History ---
+
+    fun refreshNetWorthHistory() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            backend.fetchServerNetWorthHistory(months = 12).onSuccess { pts ->
+                _serverParityState.update { it.copy(serverNetWorthHistory = pts) }
+            }
+        }
+    }
+
+    // --- Part 6: Month-End Report & CSV Export ---
+
+    fun loadMonthCloseReport(month: YearMonth = _monthReportState.value.selectedMonth) {
+        _monthReportState.update {
+            it.copy(
+                selectedMonth = month,
+                isLoading = isConnected(),
+                error = null,
+                commentary = if (it.selectedMonth == month) it.commentary else null,
+                commentaryError = null
+            )
+        }
+        if (!isConnected()) {
+            _monthReportState.update {
+                it.copy(
+                    isLoading = false,
+                    report = null,
+                    error = "Sign in to Fintrack-backend to load server month-end reports."
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            backend.fetchMonthCloseReport(month.toString())
+                .onSuccess { reportData ->
+                    _monthReportState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(
+                            isLoading = false,
+                            report = reportData,
+                            error = null,
+                            commentary = state.commentary ?: reportData.existingCommentary
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    val msg = backend.formatError(err).ifBlank { "Could not load month report." }
+                    _monthReportState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(isLoading = false, error = msg)
+                    }
+                    notify(msg)
+                }
+        }
+    }
+
+    fun prevReportMonth() {
+        loadMonthCloseReport(_monthReportState.value.selectedMonth.minusMonths(1))
+    }
+
+    fun nextReportMonth() {
+        loadMonthCloseReport(_monthReportState.value.selectedMonth.plusMonths(1))
+    }
+
+    fun loadMonthCloseCommentary() {
+        val month = _monthReportState.value.selectedMonth
+        if (!isConnected()) {
+            notify("Sign in to Fintrack-backend for AI commentary")
+            return
+        }
+        if (_monthReportState.value.isLoadingCommentary) return
+        _monthReportState.update { it.copy(isLoadingCommentary = true, commentaryError = null) }
+        viewModelScope.launch {
+            backend.fetchMonthCloseCommentary(month.toString())
+                .onSuccess { text ->
+                    _monthReportState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(
+                            isLoadingCommentary = false,
+                            commentary = text,
+                            commentaryError = null
+                        )
+                    }
+                    refreshAiUsage()
+                }
+                .onFailure { err ->
+                    val msg = backend.formatError(err).ifBlank { "Could not generate AI commentary." }
+                    _monthReportState.update { state ->
+                        if (state.selectedMonth != month) state
+                        else state.copy(isLoadingCommentary = false, commentaryError = msg)
+                    }
+                    notify(msg)
+                }
+        }
+    }
+
+    suspend fun exportLedgerCsv(
+        filters: Map<String, String>,
+        offlineTransactions: List<Transaction>
+    ): Result<ByteArray> {
+        if (!isConnected()) {
+            val csv = buildLocalCsv(offlineTransactions)
+            return Result.success(csv.toByteArray(Charsets.UTF_8))
+        }
+        return backend.exportExpensesCsv(filters).onFailure { err ->
+            val msg = backend.formatError(err)
+            if (msg.isNotBlank()) notify(msg)
+        }
+    }
+
+    private fun buildLocalCsv(transactions: List<Transaction>): String {
+        fun escape(raw: String): String {
+            val needsQuotes = raw.contains(',') || raw.contains('"') || raw.contains('\n') || raw.contains('\r')
+            return if (needsQuotes) "\"${raw.replace("\"", "\"\"")}\"" else raw
+        }
+        val header = "Date,Name,Type,Category,Amount,Account,Status,Recurrence,Tags,Notes"
+        val lines = transactions.map { tx ->
+            listOf(
+                tx.date,
+                tx.name,
+                tx.type.name.lowercase(),
+                tx.category,
+                String.format(java.util.Locale.US, "%.2f", tx.amount),
+                tx.accountName,
+                if (tx.isPaid) "paid" else "unpaid",
+                tx.recurrence.label,
+                tx.tags.joinToString("; "),
+                tx.notes
+            ).joinToString(",") { escape(it) }
+        }
+        return (listOf(header) + lines).joinToString("\n")
+    }
+
+    // --- Part 7: Settings Parity & AI Usage ---
+
+    fun refreshSettingsParity() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            coroutineScope {
+                val estDef = async { backend.fetchForecastEstimateIncome() }
+                val usageDef = async { backend.fetchAiUsage() }
+                val estRes = estDef.await()
+                val usageRes = usageDef.await()
+                _serverParityState.update { current ->
+                    current.copy(
+                        forecastEstimateIncome = estRes.getOrElse { current.forecastEstimateIncome },
+                        aiUsage = usageRes.getOrElse { current.aiUsage }
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAiUsage() {
+        if (!isConnected()) return
+        viewModelScope.launch {
+            backend.fetchAiUsage().onSuccess { usage ->
+                _serverParityState.update { it.copy(aiUsage = usage) }
+            }
+        }
+    }
+
+    fun setForecastEstimateIncome(enabled: Boolean) {
+        if (!isConnected()) {
+            _serverParityState.update { it.copy(forecastEstimateIncome = enabled) }
+            return
+        }
+        viewModelScope.launch {
+            _connectionState.update { it.copy(isSyncing = true, syncError = null) }
+            backend.setForecastEstimateIncome(enabled)
+                .onSuccess { savedEnabled ->
+                    _serverParityState.update { it.copy(forecastEstimateIncome = savedEnabled) }
+                    refreshServerParityData(includeSettingsAndUsage = false)
+                    _connectionState.update { it.copy(isSyncing = false) }
+                    notify(
+                        if (savedEnabled) "Income estimation in forecast turned on"
+                        else "Income estimation in forecast turned off"
+                    )
+                }
+                .onFailure { err ->
+                    val msg = backend.formatError(err)
+                    _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
+                    if (msg.isNotBlank()) notify(msg)
+                }
+        }
+    }
+
+    fun formatBackendError(throwable: Throwable): String = backend.formatError(throwable)
 
     fun syncCheckingBalance(targetBalance: Double) {
         runMutation(

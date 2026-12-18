@@ -25,12 +25,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -48,15 +53,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppThemePreset
+import com.example.data.remote.AiUsageStatus
+import com.example.domain.FormatUtils
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldSurface
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassBorderStrong
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Zinc100
 import com.example.ui.theme.Zinc300
 import com.example.ui.theme.Zinc400
 import com.example.ui.theme.Zinc500
+import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
@@ -86,6 +95,13 @@ fun MoreMenuSheetContent(
     initialTabSettings: Boolean = false,
     biometricLockState: BiometricLockState,
     connectionState: BackendConnectionState,
+    forecastBuffer: Double = 200.0,
+    forecastEstimateIncome: Boolean = true,
+    debtInterestEnabled: Boolean = true,
+    aiUsage: AiUsageStatus? = null,
+    onUpdateForecastBuffer: (Double) -> Unit = {},
+    onToggleForecastEstimateIncome: (Boolean) -> Unit = {},
+    onToggleDebtInterest: (Boolean) -> Unit = {},
     onSelectTheme: (AppThemePreset) -> Unit,
     onNavigate: (Any) -> Unit,
     onToggleBiometricLock: (Boolean) -> Unit,
@@ -100,6 +116,7 @@ fun MoreMenuSheetContent(
     var activeTab by remember(initialTabSettings) {
         mutableStateOf(if (initialTabSettings) MoreSheetTab.SETTINGS else MoreSheetTab.MENU)
     }
+    var showBufferDialog by remember { mutableStateOf(false) }
     val isConnected = connectionState.authMode == AuthMode.CONNECTED
 
     Column(
@@ -200,6 +217,24 @@ fun MoreMenuSheetContent(
                         onOpenDeviceSecuritySettings = onOpenDeviceSecuritySettings
                     )
 
+                    if (isConnected) {
+                        Text(
+                            text = "Forecast & account",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Zinc400,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        ServerParitySettingsPanel(
+                            forecastBuffer = forecastBuffer,
+                            forecastEstimateIncome = forecastEstimateIncome,
+                            debtInterestEnabled = debtInterestEnabled,
+                            aiUsage = aiUsage,
+                            onEditForecastBuffer = { showBufferDialog = true },
+                            onToggleForecastEstimateIncome = onToggleForecastEstimateIncome,
+                            onToggleDebtInterest = onToggleDebtInterest
+                        )
+                    }
+
                     Text(
                         text = "Backend sync",
                         style = MaterialTheme.typography.titleSmall,
@@ -214,6 +249,205 @@ fun MoreMenuSheetContent(
                         onOpenBackendLogin = onOpenBackendLogin
                     )
                 }
+            }
+        }
+    }
+
+    if (showBufferDialog) {
+        AmountActionDialog(
+            title = "Forecast Safety Buffer",
+            subtitle = "Minimum checking cushion subtracted from Safe to Spend on server and phone.",
+            confirmLabel = "Save Buffer",
+            initialAmount = "%.2f".format(forecastBuffer),
+            allowZero = true,
+            onDismiss = { showBufferDialog = false },
+            onConfirm = { newBuffer ->
+                onUpdateForecastBuffer(newBuffer)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ServerParitySettingsPanel(
+    forecastBuffer: Double,
+    forecastEstimateIncome: Boolean,
+    debtInterestEnabled: Boolean,
+    aiUsage: AiUsageStatus?,
+    onEditForecastBuffer: () -> Unit,
+    onToggleForecastEstimateIncome: (Boolean) -> Unit,
+    onToggleDebtInterest: (Boolean) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, GlassBorder, RoundedCornerShape(14.dp)),
+        color = Zinc900,
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Forecast buffer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Forecast buffer",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Zinc100
+                    )
+                    Text(
+                        text = "Current cushion: ${FormatUtils.formatCurrency(forecastBuffer)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                        color = Emerald400
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onEditForecastBuffer() }
+                        .testTag("settings_forecast_buffer_button"),
+                    color = Zinc850,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Edit forecast buffer",
+                            tint = Emerald400,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Edit",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Zinc100
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = GlassBorder)
+
+            // Estimate my income in the forecast switch
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Estimate my income in the forecast",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Zinc100
+                    )
+                    Text(
+                        text = "Project upcoming paycheques automatically in Safe to Spend.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc400
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = forecastEstimateIncome,
+                    onCheckedChange = onToggleForecastEstimateIncome,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Zinc950,
+                        checkedTrackColor = Emerald400,
+                        uncheckedThumbColor = Zinc400,
+                        uncheckedTrackColor = Zinc800
+                    ),
+                    modifier = Modifier.testTag("settings_estimate_income_switch")
+                )
+            }
+
+            HorizontalDivider(color = GlassBorder)
+
+            // Debt interest tracking switch
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Debt interest tracking",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Zinc100
+                    )
+                    Text(
+                        text = "Include monthly APR interest accrual on active debts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc400
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = debtInterestEnabled,
+                    onCheckedChange = onToggleDebtInterest,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Zinc950,
+                        checkedTrackColor = Emerald400,
+                        uncheckedThumbColor = Zinc400,
+                        uncheckedTrackColor = Zinc800
+                    ),
+                    modifier = Modifier.testTag("settings_debt_interest_switch")
+                )
+            }
+
+            HorizontalDivider(color = GlassBorder)
+
+            // AI usage today (read-only)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_ai_usage_row"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = Emerald400,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "AI usage today",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Zinc100
+                        )
+                        aiUsage?.resetAt?.let { reset ->
+                            Text(
+                                text = "Resets $reset",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc500
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = aiUsage?.formattedShort() ?: "Synced on demand",
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                    color = if (aiUsage != null) Emerald400 else Zinc400
+                )
             }
         }
     }

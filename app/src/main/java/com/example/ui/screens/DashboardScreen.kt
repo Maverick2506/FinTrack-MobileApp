@@ -61,8 +61,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.outlined.Repeat
 import com.example.data.model.Transaction
+import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.CashFlowCalendarEngine
+import com.example.domain.ForecastDayPoint
 import com.example.domain.FormatUtils
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
@@ -350,8 +353,13 @@ fun DashboardScreen(
 
                 val payCaption = buildString {
                     append("Low ${FormatUtils.formatCurrency(forecast.lowestBalance, showCents = false)} on ${FormatUtils.formatShortDate(forecast.lowestDate)}")
-                    if (uiState.snapshot.settings.expectedPayAmount != null && forecast.nextPayday != null) {
-                        append("  ·  Pay ${FormatUtils.formatCurrency(uiState.snapshot.settings.expectedPayAmount, showCents = false)}")
+                    val displayPayAmt = forecast.planningAmount ?: uiState.snapshot.settings.expectedPayAmount
+                    if (forecast.nextPayday != null) {
+                        if (displayPayAmt != null && displayPayAmt > 0.0) {
+                            append("  ·  Pay ${FormatUtils.formatCurrency(displayPayAmt, showCents = false)}")
+                        } else {
+                            append("  ·  Payday ${FormatUtils.formatShortDate(forecast.nextPayday)}")
+                        }
                     }
                 }
                 Text(
@@ -361,6 +369,16 @@ fun DashboardScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (forecast.isLocalFallbackWhileSignedIn) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Estimated on this phone",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Amber400,
+                        modifier = Modifier.testTag("forecast_local_fallback_note")
+                    )
+                }
 
                 Spacer(Modifier.height(18.dp))
 
@@ -396,6 +414,22 @@ fun DashboardScreen(
                             .weight(0.9f)
                             .testTag("sync_checking_button")
                     )
+                }
+            }
+        }
+
+        // Subscription Suggestions (Part 4.2 — when signed in)
+        if (connectionState.authMode == AuthMode.CONNECTED && uiState.subscriptionSuggestions.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(title = "Make this a subscription?")
+                    uiState.subscriptionSuggestions.forEach { suggestion ->
+                        SubscriptionSuggestionCard(
+                            suggestion = suggestion,
+                            onAccept = { viewModel.acceptSubscriptionSuggestion(suggestion) },
+                            onDismiss = { viewModel.dismissSubscriptionSuggestion(suggestion) }
+                        )
+                    }
                 }
             }
         }
@@ -696,8 +730,12 @@ fun DashboardScreen(
             }
         }
 
-        // 60-Day Cash Flow Forecast Chart
+        // 60-Day Cash Flow Forecast Chart + Upcoming Forecast Items
         item {
+            var showAllForecastDays by remember { mutableStateOf(false) }
+            val activeForecastDays = remember(forecast.days) {
+                forecast.days.filter { it.items.isNotEmpty() }
+            }
             StaggeredEntryContainer(index = 3) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(
@@ -720,6 +758,49 @@ fun DashboardScreen(
                             Text("Today", style = MaterialTheme.typography.labelSmall, color = Zinc500)
                             Text("+30d", style = MaterialTheme.typography.labelSmall, color = Zinc500)
                             Text("+60d", style = MaterialTheme.typography.labelSmall, color = Zinc500)
+                        }
+                        if (forecast.isLocalFallbackWhileSignedIn) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Estimated on this phone",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amber400
+                            )
+                        }
+
+                        if (activeForecastDays.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider(color = GlassBorder)
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Upcoming cash events",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Zinc400
+                                )
+                                if (activeForecastDays.size > 4) {
+                                    TextButton(
+                                        onClick = { showAllForecastDays = !showAllForecastDays },
+                                        modifier = Modifier.testTag("toggle_forecast_days_button")
+                                    ) {
+                                        Text(
+                                            text = if (showAllForecastDays) "Show less" else "Show all (${activeForecastDays.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Emerald400
+                                        )
+                                    }
+                                }
+                            }
+                            val visibleDays = if (showAllForecastDays) activeForecastDays else activeForecastDays.take(4)
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                visibleDays.forEach { dayPoint ->
+                                    ForecastDayItemsSummaryBlock(dayPoint = dayPoint)
+                                }
+                            }
                         }
                     }
                 }
@@ -754,11 +835,20 @@ fun DashboardScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
-                            Text(
-                                text = "AI Strategy",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Zinc100
-                            )
+                            Column {
+                                Text(
+                                    text = "AI Strategy",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Zinc100
+                                )
+                                uiState.aiUsage?.let { usage ->
+                                    Text(
+                                        text = "AI usage: ${usage.formattedShort()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Zinc500
+                                    )
+                                }
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
@@ -1018,3 +1108,153 @@ private fun InsetRowDivider() {
         modifier = Modifier.padding(horizontal = 16.dp)
     )
 }
+
+@Composable
+private fun ForecastDayItemsSummaryBlock(dayPoint: ForecastDayPoint) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Zinc900)
+            .border(0.75.dp, GlassBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = FormatUtils.formatShortDate(dayPoint.date),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Zinc300
+            )
+            Text(
+                text = "Bal ${FormatUtils.formatCurrency(dayPoint.balance, showCents = false)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (dayPoint.balance < 0.0) Rose400 else Zinc500
+            )
+        }
+        dayPoint.items.forEach { item ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc100,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (item.estimated) {
+                        Text(
+                            text = "Est.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Amber400
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                MoneyText(
+                    text = FormatUtils.formatSignedCurrency(item.amount),
+                    color = if (item.amount >= 0.0) Emerald400 else Rose400,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionSuggestionCard(
+    suggestion: SubscriptionSuggestion,
+    onAccept: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(EmeraldSurface),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Repeat,
+                    contentDescription = null,
+                    tint = Emerald400,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = suggestion.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = buildString {
+                    append(FormatUtils.formatCurrency(suggestion.amount))
+                    append(" · ")
+                    append(suggestion.recurrenceLabel)
+                    suggestion.occurrences?.takeIf { it > 0 }?.let {
+                        append(" · $it charges")
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                suggestion.reason?.takeIf { it.isNotBlank() }?.let { reason ->
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Zinc500,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("dismiss_subscription_suggestion_${suggestion.id}")
+            ) {
+                Text("Dismiss", style = MaterialTheme.typography.labelMedium, color = Zinc400)
+            }
+            Spacer(Modifier.width(4.dp))
+            TextButton(
+                onClick = onAccept,
+                modifier = Modifier.testTag("accept_subscription_suggestion_${suggestion.id}")
+            ) {
+                Text("Accept", style = MaterialTheme.typography.labelMedium, color = Emerald400)
+            }
+        }
+    }
+}
+

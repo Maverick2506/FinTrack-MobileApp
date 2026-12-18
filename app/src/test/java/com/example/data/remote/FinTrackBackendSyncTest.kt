@@ -10,9 +10,18 @@ import com.example.data.model.TransactionType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
@@ -23,13 +32,59 @@ class FinTrackBackendSyncTest {
     private open class StubApiService : FinTrackApiService {
         val updatedExpenses = mutableListOf<Pair<String, UpdateExpenseRequest>>()
         val deletedExpenseIds = mutableListOf<String>()
+        val bulkDeletedExpenseIds = mutableListOf<String>()
         val restoredExpenseIds = mutableListOf<String>()
+        val endRecurringCalls = mutableListOf<Pair<String, JsonObject>>()
+        val adjustToZeroCalls = mutableListOf<Pair<String, String>>()
+        val finalPaymentIds = mutableListOf<String>()
+        val acceptedSuggestionIds = mutableListOf<String>()
+        val dismissedSuggestionIds = mutableListOf<String>()
+        var lastCsvFilters: Map<String, String> = emptyMap()
+        var lastEstimateIncomeSetting: Boolean? = null
 
         override suspend fun getHealth(): HealthResponse = HealthResponse()
         override suspend fun login(request: LoginRequest): LoginResponse = LoginResponse("tok")
         override suspend fun signOutAll(): SignOutAllResponse = SignOutAllResponse()
         override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
             DashboardResponseDto(checkingAccount = CheckingAccountDto(currentBalance = 1500.0))
+        override suspend fun getForecast(days: Int): ServerForecastResponseDto =
+            ServerForecastResponseDto(
+                today = "2026-12-18",
+                startBalance = 3000.0,
+                buffer = 200.0,
+                nextPayday = "2026-12-24",
+                safeToSpend = 1650.0,
+                lowestPoint = ServerForecastLowestPointDto(date = "2026-12-22", balance = 1850.0),
+                days = listOf(
+                    ServerForecastDayDto(
+                        date = "2026-12-21",
+                        balance = 2200.0,
+                        items = listOf(
+                            ServerForecastItemDto(
+                                title = "Visa Statement",
+                                amount = -800.0,
+                                type = "credit_card",
+                                estimated = false
+                            )
+                        )
+                    ),
+                    ServerForecastDayDto(
+                        date = "2026-12-22",
+                        balance = 1850.0,
+                        items = listOf(
+                            ServerForecastItemDto(
+                                title = "Auto Loan",
+                                amount = -350.0,
+                                type = "debt",
+                                estimated = false
+                            )
+                        )
+                    )
+                ),
+                incomeSource = "expected_pay",
+                planningAmount = 2500.0,
+                expectedPayActive = true
+            )
         override suspend fun updateChecking(request: UpdateCheckingRequest): CheckingAccountDto =
             CheckingAccountDto(currentBalance = request.balance)
         override suspend fun getLedger(from: String?, to: String?, search: String?): LedgerResponseDto =
@@ -55,9 +110,27 @@ class FinTrackBackendSyncTest {
             deletedExpenseIds.add(id)
             return Response.success(Unit)
         }
+        override suspend fun bulkDeleteExpenses(request: BulkDeleteExpensesRequest): JsonElement {
+            bulkDeletedExpenseIds.addAll(request.ids)
+            return JsonObject(emptyMap())
+        }
         override suspend fun restoreExpenses(request: RestoreExpensesRequest): JsonElement {
             restoredExpenseIds.addAll(request.ids)
             return JsonObject(emptyMap())
+        }
+        override suspend fun endRecurringSeries(
+            recurringGroupId: String,
+            request: JsonObject
+        ): JsonElement {
+            endRecurringCalls.add(recurringGroupId to request)
+            return buildJsonObject {
+                put("affectedCount", 4)
+                put("message", "Will delete 4 upcoming occurrences")
+            }
+        }
+        override suspend fun exportExpensesCsv(filters: Map<String, String>): Response<ResponseBody> {
+            lastCsvFilters = filters
+            return Response.success("Date,Name,Amount\n2026-12-01,Rent,1500.00".toResponseBody("text/csv".toMediaType()))
         }
         override suspend fun createPaycheque(request: CreatePaychequeRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun getCreditCards(): List<CreditCardDto> = emptyList()
@@ -76,6 +149,77 @@ class FinTrackBackendSyncTest {
         override suspend fun deleteSavingsGoal(id: String): Response<Unit> = Response.success(Unit)
         override suspend fun contributeToSavingsGoal(id: String, request: PaymentAmountRequest): SavingsGoalDto = error("unused")
         override suspend fun reconcileAccount(id: String, request: ReconcileAccountRequest): JsonElement = JsonObject(emptyMap())
+        override suspend fun getAccountDeleteImpact(id: String): JsonElement = buildJsonObject {
+            put("accountName", "Travel Visa")
+            put("balance", 420.50)
+            put("transactionCount", 12)
+            put("warning", "Balance is non-zero")
+        }
+        override suspend fun accountFinalPayment(id: String, request: JsonObject): JsonElement {
+            finalPaymentIds.add(id)
+            return JsonObject(emptyMap())
+        }
+        override suspend fun accountAdjustToZero(id: String, request: AdjustToZeroRequest): JsonElement {
+            adjustToZeroCalls.add(id to request.reason)
+            return JsonObject(emptyMap())
+        }
+        override suspend fun getSubscriptions(): JsonElement = buildJsonArray {
+            add(
+                buildJsonObject {
+                    put("id", "sub-1")
+                    put("name", "Netflix")
+                    put("amount", 16.49)
+                    put("recurrence", "monthly")
+                    put("nextDate", "2026-12-28")
+                }
+            )
+        }
+        override suspend fun getSubscriptionSuggestions(): JsonElement = buildJsonArray {
+            add(
+                buildJsonObject {
+                    put("id", "sug-1")
+                    put("name", "Spotify")
+                    put("amount", 12.99)
+                    put("recurrence", "monthly")
+                    put("occurrences", 3)
+                }
+            )
+        }
+        override suspend fun acceptSubscriptionSuggestion(id: String, request: JsonObject): JsonElement {
+            acceptedSuggestionIds.add(id)
+            return JsonObject(emptyMap())
+        }
+        override suspend fun dismissSubscriptionSuggestion(id: String, request: JsonObject): JsonElement {
+            dismissedSuggestionIds.add(id)
+            return JsonObject(emptyMap())
+        }
+        override suspend fun getNetWorthHistory(months: Int): JsonElement = buildJsonArray {
+            add(
+                buildJsonObject {
+                    put("month", "2026-11")
+                    put("netWorth", 12400.0)
+                    put("totalAssets", 15000.0)
+                    put("totalLiabilities", 2600.0)
+                }
+            )
+            add(
+                buildJsonObject {
+                    put("month", "2026-12")
+                    put("netWorth", 13150.0)
+                    put("totalAssets", 15600.0)
+                    put("totalLiabilities", 2450.0)
+                }
+            )
+        }
+        override suspend fun getMonthCloseReport(month: String): JsonElement = buildJsonObject {
+            put("month", month)
+            put("totalIncome", 5000.0)
+            put("totalExpenses", 3200.0)
+            put("netFlow", 1800.0)
+        }
+        override suspend fun getMonthCloseCommentary(month: String): JsonElement = buildJsonObject {
+            put("commentary", "Strong savings month with $1,800 surplus.")
+        }
         override suspend fun getBudgets(month: String?): List<BudgetDto> = emptyList()
         override suspend fun setBudget(category: String, request: SetBudgetRequest): BudgetDto = error("unused")
         override suspend fun deleteBudget(category: String): Response<Unit> = Response.success(Unit)
@@ -86,6 +230,16 @@ class FinTrackBackendSyncTest {
         override suspend fun cancelSubscription(seriesKey: String): JsonElement = JsonObject(emptyMap())
         override suspend fun getForecastBuffer(): ForecastBufferDto = ForecastBufferDto(300.0)
         override suspend fun setForecastBuffer(request: SetForecastBufferRequest): ForecastBufferDto = ForecastBufferDto(request.buffer)
+        override suspend fun getForecastEstimateIncome(): ForecastEstimateIncomeDto = ForecastEstimateIncomeDto(enabled = true)
+        override suspend fun setForecastEstimateIncome(request: ForecastEstimateIncomeDto): ForecastEstimateIncomeDto {
+            lastEstimateIncomeSetting = request.enabled
+            return request
+        }
+        override suspend fun getAiUsage(): JsonElement = buildJsonObject {
+            put("used", 3)
+            put("limit", 20)
+            put("remaining", 17)
+        }
         override suspend fun getPaySettings(): PaySettingsDto = PaySettingsDto()
         override suspend fun setExpectedPay(request: SetExpectedPayRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun clearExpectedPay(): Response<Unit> = Response.success(Unit)
@@ -217,5 +371,84 @@ class FinTrackBackendSyncTest {
 
         assertEquals(listOf("inc-1", "exp-1"), api.deletedExpenseIds)
         assertEquals(listOf("inc-1", "exp-1"), api.restoredExpenseIds)
+    }
+
+    @Test
+    fun websiteParityEndpoints_parseAndDispatchCorrectly() = runTest {
+        val api = StubApiService()
+        val sync = newSync(api)
+
+        // Part 1: Server forecast
+        val forecast = sync.fetchServerForecast(days = 60, fallbackBuffer = 200.0, fallbackBalance = 3000.0).getOrThrow()
+        assertTrue(forecast.isServerForecast)
+        assertEquals(1650.0, forecast.safeToSpend, 0.001)
+        assertEquals("2026-12-22", forecast.lowestDate)
+        assertEquals(1850.0, forecast.lowestBalance, 0.001)
+        assertEquals("2026-12-24", forecast.nextPayday)
+        assertEquals(2, forecast.days.size)
+        assertEquals("Visa Statement", forecast.days[0].items[0].title)
+
+        // Part 2: End recurring series dry-run + confirm, bulk delete + restore
+        val preview = sync.previewEndRecurringSeries("rg-1", "Rent").getOrThrow()
+        assertEquals(4, preview.affectedCount)
+        assertEquals(JsonPrimitive(true), api.endRecurringCalls[0].second["dryRun"])
+
+        sync.endRecurringSeries("rg-1").getOrThrow()
+        assertEquals(JsonObject(emptyMap()), api.endRecurringCalls[1].second)
+
+        sync.bulkDeleteTransactions(listOf("a", "b")).getOrThrow()
+        assertEquals(listOf("a", "b"), api.bulkDeletedExpenseIds)
+        sync.restoreTransactions(listOf("a", "b")).getOrThrow()
+        assertEquals(listOf("a", "b"), api.restoredExpenseIds)
+
+        // Part 3: Account close impact, final payment, adjust to zero
+        val impact = sync.fetchAccountDeleteImpact("cc-1", "Travel Visa", 420.50).getOrThrow()
+        assertTrue(impact.hasBalance)
+        assertEquals(420.50, impact.balance!!, 0.001)
+        assertEquals(12, impact.linkedTransactionCount)
+
+        sync.accountFinalPayment("cc-1").getOrThrow()
+        assertEquals(listOf("cc-1"), api.finalPaymentIds)
+        sync.accountAdjustToZero("cc-1", "written_off").getOrThrow()
+        assertEquals(listOf("cc-1" to "written_off"), api.adjustToZeroCalls)
+
+        // Part 4: Server subscriptions & suggestions
+        val subs = sync.fetchServerSubscriptions().getOrThrow()
+        assertEquals(1, subs.size)
+        assertEquals("Netflix", subs[0].name)
+
+        val suggestions = sync.fetchSubscriptionSuggestions().getOrThrow()
+        assertEquals(1, suggestions.size)
+        assertEquals("Spotify", suggestions[0].name)
+        sync.acceptSubscriptionSuggestion("sug-1").getOrThrow()
+        sync.dismissSubscriptionSuggestion("sug-1").getOrThrow()
+        assertEquals(listOf("sug-1"), api.acceptedSuggestionIds)
+        assertEquals(listOf("sug-1"), api.dismissedSuggestionIds)
+
+        // Part 5: Server net worth history
+        val history = sync.fetchServerNetWorthHistory(12).getOrThrow()
+        assertEquals(2, history.size)
+        assertEquals("2026-11-01", history[0].date)
+        assertEquals(13150.0, history[1].netWorth, 0.001)
+
+        // Part 6: Month report, AI commentary, CSV export
+        val report = sync.fetchMonthCloseReport("2026-12").getOrThrow()
+        assertEquals("2026-12", report.month)
+        assertTrue(report.summaryFields.any { it.label == "Income" })
+        val commentary = sync.fetchMonthCloseCommentary("2026-12").getOrThrow()
+        assertTrue(commentary.contains("1,800"))
+
+        val csvBytes = sync.exportExpensesCsv(mapOf("month" to "2026-12", "category" to "Essentials")).getOrThrow()
+        assertTrue(csvBytes.decodeToString().contains("Rent,1500.00"))
+        assertEquals("2026-12", api.lastCsvFilters["month"])
+
+        // Part 7: Settings parity & AI usage
+        val estEnabled = sync.setForecastEstimateIncome(false).getOrThrow()
+        assertFalse(estEnabled)
+        assertEquals(false, api.lastEstimateIncomeSetting)
+        val usage = sync.fetchAiUsage().getOrThrow()
+        assertEquals(3, usage.used)
+        assertEquals(20, usage.limit)
+        assertEquals("3 / 20 today", usage.formattedShort())
     }
 }

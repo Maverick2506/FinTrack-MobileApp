@@ -47,10 +47,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +100,7 @@ import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
 
@@ -120,11 +123,26 @@ fun NetWorthScreen(
     var showSnapshotEditor by remember { mutableStateOf(false) }
     var editingSnapshot by remember { mutableStateOf<NetWorthSnapshotPoint?>(null) }
 
-    val summary = remember(uiState.snapshot, timeframe) {
-        NetWorthEngine.analyze(uiState.snapshot, timeframe)
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
+    val usingServerHistory = isSignedIn && uiState.serverNetWorthHistory != null
+
+    LaunchedEffect(isSignedIn) {
+        if (isSignedIn) {
+            viewModel.refreshNetWorthHistory()
+        }
     }
-    val savedSnapshotDates = remember(uiState.snapshot.settings.netWorthHistory) {
-        uiState.snapshot.settings.netWorthHistory.map { it.date }.toSet()
+
+    val summary = remember(uiState.snapshot, timeframe, isSignedIn, uiState.serverNetWorthHistory) {
+        NetWorthEngine.analyze(
+            snapshot = uiState.snapshot,
+            timeframe = timeframe,
+            overrideHistoryPoints = if (isSignedIn) uiState.serverNetWorthHistory else null
+        )
+    }
+    val savedSnapshotDates = remember(uiState.snapshot.settings.netWorthHistory, usingServerHistory) {
+        if (usingServerHistory) emptySet()
+        else uiState.snapshot.settings.netWorthHistory.map { it.date }.toSet()
     }
     val investments = uiState.snapshot.settings.investmentAccounts
 
@@ -203,7 +221,8 @@ fun NetWorthScreen(
                 StaggeredEntryContainer(index = 0) {
                     NetWorthHeroCard(
                         summary = summary,
-                        snapshotCount = uiState.snapshot.settings.netWorthHistory.size,
+                        snapshotCount = if (usingServerHistory) summary.historyPoints.size else uiState.snapshot.settings.netWorthHistory.size,
+                        isServerHistory = usingServerHistory,
                         onLogSnapshot = { viewModel.captureNetWorthSnapshot() }
                     )
                 }
@@ -370,6 +389,7 @@ fun NetWorthScreen(
 private fun NetWorthHeroCard(
     summary: NetWorthSummary,
     snapshotCount: Int,
+    isServerHistory: Boolean = false,
     onLogSnapshot: () -> Unit
 ) {
     GlassPanel(
@@ -387,9 +407,13 @@ private fun NetWorthHeroCard(
                 color = Zinc400
             )
             Text(
-                text = "$snapshotCount saved snapshot${if (snapshotCount == 1) "" else "s"}",
+                text = if (isServerHistory) {
+                    "Server history ($snapshotCount mo)"
+                } else {
+                    "$snapshotCount saved snapshot${if (snapshotCount == 1) "" else "s"}"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = Zinc500
+                color = if (isServerHistory) Emerald400 else Zinc500
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -425,13 +449,15 @@ private fun NetWorthHeroCard(
                     )
                 }
             }
-            SecondaryActionButton(
-                text = "Log Today",
-                icon = Icons.Outlined.BookmarkAdded,
-                onClick = onLogSnapshot,
-                contentColor = Emerald400,
-                testTag = "networth_log_snapshot_button"
-            )
+            if (!isServerHistory) {
+                SecondaryActionButton(
+                    text = "Log Today",
+                    icon = Icons.Outlined.BookmarkAdded,
+                    onClick = onLogSnapshot,
+                    contentColor = Emerald400,
+                    testTag = "networth_log_snapshot_button"
+                )
+            }
         }
     }
 }

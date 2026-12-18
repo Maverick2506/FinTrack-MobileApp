@@ -47,10 +47,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.CreditCard
 import com.example.domain.FormatUtils
+import com.example.ui.components.AccountCloseDialog
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
+import com.example.ui.components.CloseAccountKind
 import com.example.ui.components.CompactSummaryBar
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
@@ -73,6 +76,7 @@ import com.example.ui.theme.Zinc700
 import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
+import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackUiState
 import com.example.ui.viewmodel.FinTrackViewModel
 import kotlin.math.max
@@ -82,11 +86,14 @@ fun CreditCardsScreen(
     uiState: FinTrackUiState,
     viewModel: FinTrackViewModel
 ) {
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val isSignedIn = connectionState.authMode == AuthMode.CONNECTED
     val cards = uiState.snapshot.creditCards
     var showEditor by remember { mutableStateOf(false) }
     var editingCard by remember { mutableStateOf<CreditCard?>(null) }
     var payingCard by remember { mutableStateOf<CreditCard?>(null) }
     var syncingCard by remember { mutableStateOf<CreditCard?>(null) }
+    var closingCard by remember { mutableStateOf<CreditCard?>(null) }
 
     val totalBalance = cards.sumOf { max(0.0, it.currentBalance) }
     val totalLimit = cards.sumOf { it.creditLimit }
@@ -240,7 +247,13 @@ fun CreditCardsScreen(
                                 }) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit ${card.name}", tint = Zinc400, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { viewModel.deleteCreditCard(card.id) }) {
+                                IconButton(
+                                    onClick = {
+                                        if (isSignedIn) closingCard = card
+                                        else viewModel.deleteCreditCard(card.id)
+                                    },
+                                    modifier = Modifier.testTag("delete_card_${card.id}")
+                                ) {
                                     Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete ${card.name}", tint = Zinc500, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -341,6 +354,18 @@ fun CreditCardsScreen(
             allowZero = true,
             onDismiss = { syncingCard = null },
             onConfirm = { viewModel.syncCreditCard(card.id, it) }
+        )
+    }
+
+    closingCard?.let { card ->
+        AccountCloseDialog(
+            accountId = card.id,
+            accountName = card.name,
+            currentBalance = card.currentBalance,
+            kind = CloseAccountKind.CREDIT_CARD,
+            viewModel = viewModel,
+            onDismiss = { closingCard = null },
+            onArchive = { viewModel.deleteCreditCard(card.id) }
         )
     }
 }
