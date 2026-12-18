@@ -95,11 +95,12 @@ fun QuickAddScreen(
             parsedDraft.copy(
                 date = overrideLocal.toString(),
                 isPaid = !overrideLocal.isAfter(today),
-                applyToBalance = if (
-                    parsedDraft.type == TransactionType.EXPENSE &&
-                    parsedDraft.accountType == com.example.data.model.AccountType.CREDIT_CARD &&
-                    overrideLocal.isBefore(today)
-                ) true else null
+                applyToBalance = QuickAddParser.computeApplyToBalance(
+                    type = parsedDraft.type,
+                    accountType = parsedDraft.accountType,
+                    date = overrideLocal,
+                    today = today
+                )
             )
         } else {
             parsedDraft
