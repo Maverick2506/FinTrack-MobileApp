@@ -157,10 +157,14 @@ class FinTrackRepository internal constructor(
      * Atomically applies a fetched remote snapshot while preserving all device-local settings
      * from the latest in-memory state.
      */
-    fun mergeRemoteSnapshot(remote: FinTrackSnapshot) {
+    fun mergeRemoteSnapshot(
+        remote: FinTrackSnapshot,
+        preservePendingIds: Set<String> = emptySet(),
+        pendingApplyBalanceIds: Set<String> = preservePendingIds
+    ) {
         mutate { current ->
             val local = current.settings
-            remote.copy(
+            var merged = remote.copy(
                 settings = remote.settings.copy(
                     budgetWarningThresholdPercent = local.budgetWarningThresholdPercent,
                     budgetNotificationsEnabled = local.budgetNotificationsEnabled,
@@ -178,6 +182,24 @@ class FinTrackRepository internal constructor(
                     appTheme = local.appTheme
                 )
             )
+            if (preservePendingIds.isNotEmpty()) {
+                val remoteIds = merged.transactions.map { it.id }.toSet()
+                val preserved = current.transactions.filter {
+                    it.id in preservePendingIds && it.id !in remoteIds && it.deletedAt == null
+                }
+                if (preserved.isNotEmpty()) {
+                    var balances = merged.toBalanceState()
+                    preserved.forEach { tx ->
+                        if (tx.id in pendingApplyBalanceIds && tx.isPaid) {
+                            balances = applyBalanceDelta(balances, tx, reverse = false)
+                        }
+                    }
+                    merged = merged.withBalances(balances).copy(
+                        transactions = preserved + merged.transactions
+                    )
+                }
+            }
+            merged
         }
     }
 
@@ -232,6 +254,19 @@ class FinTrackRepository internal constructor(
             }
 
             state.withBalances(balances).copy(transactions = nextTransactions)
+        }
+    }
+
+    fun discardPendingTransaction(id: String, reverseBalanceEffect: Boolean = true) {
+        mutate { state ->
+            val target = state.transactions.firstOrNull { it.id == id } ?: return@mutate state
+            var balances = state.toBalanceState()
+            if (reverseBalanceEffect && target.isPaid && target.deletedAt == null) {
+                balances = applyBalanceDelta(balances, target, reverse = true)
+            }
+            state.withBalances(balances).copy(
+                transactions = state.transactions.filterNot { it.id == id }
+            )
         }
     }
 

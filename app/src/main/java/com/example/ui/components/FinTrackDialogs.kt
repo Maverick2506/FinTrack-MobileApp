@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -30,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +108,7 @@ fun TransactionEditorDialog(
     creditCards: List<CreditCard>,
     debts: List<Debt> = emptyList(),
     savingsGoals: List<SavingsGoal> = emptyList(),
+    payeeSuggestions: List<String> = emptyList(),
     defaultRecurrence: Recurrence = Recurrence.NONE,
     onDismiss: () -> Unit,
     onSave: (TransactionFormSubmission) -> Unit
@@ -292,6 +296,50 @@ fun TransactionEditorDialog(
                         .fillMaxWidth()
                         .testTag("tx_name_input")
                 )
+
+                val matchingPayees = remember(name, payeeSuggestions) {
+                    val q = name.trim()
+                    if (q.isEmpty() || payeeSuggestions.isEmpty()) {
+                        emptyList()
+                    } else {
+                        payeeSuggestions
+                            .filter { it.contains(q, ignoreCase = true) && !it.equals(q, ignoreCase = true) }
+                            .take(5)
+                    }
+                }
+                if (matchingPayees.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Zinc850,
+                        border = BorderStroke(1.dp, GlassBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_payee_suggestions")
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            matchingPayees.forEachIndexed { idx, suggestion ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { name = suggestion }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Zinc100,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (idx < matchingPayees.lastIndex) {
+                                    HorizontalDivider(color = GlassBorder)
+                                }
+                            }
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = amountText,

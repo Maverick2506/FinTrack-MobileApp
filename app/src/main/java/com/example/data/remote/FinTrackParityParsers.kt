@@ -97,6 +97,17 @@ data class AiUsageStatus(
     }
 }
 
+data class EditSeriesDryRunResult(
+    val seriesEnded: Boolean = false,
+    val removedUpcomingCount: Int = 0,
+    val removedUpcomingTotal: Double = 0.0
+)
+
+data class PaySettingsInfo(
+    val payTitle: String? = null,
+    val incomeNames: List<String> = emptyList()
+)
+
 object FinTrackParityParsers {
 
     private fun roundCents(v: Double): Double = round(v * 100.0) / 100.0
@@ -679,6 +690,98 @@ object FinTrackParityParsers {
             resetAt = resetAt,
             label = label
         )
+    }
+
+    // --- Part 2 (Edit Series Dry-Run) ---
+
+    fun parseEditSeriesDryRun(element: JsonElement): EditSeriesDryRunResult {
+        val obj = element as? JsonObject ?: return EditSeriesDryRunResult()
+        val seriesEnded = obj.boolVal("seriesEnded", "series_ended") == true
+        val removedCount = obj.intVal(
+            "removedUpcomingCount",
+            "removed_upcoming_count",
+            "affectedCount",
+            "removedCount"
+        ) ?: 0
+        val removedTotal = obj.doubleVal(
+            "removedUpcomingTotal",
+            "removed_upcoming_total",
+            "totalAmount",
+            "total"
+        ) ?: 0.0
+        return EditSeriesDryRunResult(
+            seriesEnded = seriesEnded,
+            removedUpcomingCount = max(0, removedCount),
+            removedUpcomingTotal = roundCents(abs(removedTotal))
+        )
+    }
+
+    // --- Part 4 (Pay Title Settings) ---
+
+    fun extractPaySettingsInfo(dto: PaySettingsDto): PaySettingsInfo {
+        val selected = listOf(dto.payTitle, dto.selectedTitle, dto.title)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.trim()
+        val names = LinkedHashSet<String>()
+        dto.incomeNames?.forEach { it.trim().takeIf { s -> s.isNotEmpty() }?.let(names::add) }
+        dto.incomeTitles?.forEach { it.trim().takeIf { s -> s.isNotEmpty() }?.let(names::add) }
+        dto.titles?.forEach { it.trim().takeIf { s -> s.isNotEmpty() }?.let(names::add) }
+        listOfNotNull(dto.incomes, dto.candidates, dto.options).forEach { list ->
+            list.forEach { el ->
+                when (el) {
+                    is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(names::add)
+                    is JsonObject -> el.str("name", "title", "label", "incomeName")?.let(names::add)
+                    else -> Unit
+                }
+            }
+        }
+        return PaySettingsInfo(
+            payTitle = selected,
+            incomeNames = names.toList()
+        )
+    }
+
+    // --- Part 5 (Payee Title Suggestions) ---
+
+    fun parsePayees(element: JsonElement): List<String> {
+        val arr: JsonArray = when (element) {
+            is JsonArray -> element
+            is JsonObject -> element.array("payees", "titles", "names", "items", "rows", "data") ?: return emptyList()
+            else -> return emptyList()
+        }
+        val result = LinkedHashSet<String>()
+        arr.forEach { el ->
+            when (el) {
+                is JsonPrimitive -> el.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
+                is JsonObject -> el.str("name", "title", "payee", "merchant", "label")?.let(result::add)
+                else -> Unit
+            }
+        }
+        return result.toList()
+    }
+
+    // --- Part 6 (Review Queue Suggested Rule Match) ---
+
+    private val RULE_MATCH_STOP_WORDS = setOf(
+        "pos", "purchase", "payment", "debit", "credit", "interac",
+        "visa", "mc", "the", "inc", "ltd", "com", "www", "ca"
+    )
+
+    fun suggestRuleMatch(title: String): String {
+        val lowered = title.lowercase(Locale.ROOT)
+        val tokens = lowered
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotEmpty() }
+
+        val kept = tokens.filter { word ->
+            word.length >= 3 && word[0].isLetter()
+        }
+        val filtered = kept.filterNot { it in RULE_MATCH_STOP_WORDS }
+        return when {
+            filtered.isNotEmpty() -> filtered.take(2).joinToString(" ")
+            kept.isNotEmpty() -> kept.take(2).joinToString(" ")
+            else -> lowered.trim().take(40)
+        }
     }
 
     // --- Lenient JSON Helpers ---

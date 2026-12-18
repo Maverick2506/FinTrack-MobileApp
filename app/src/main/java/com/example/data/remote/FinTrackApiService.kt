@@ -53,11 +53,15 @@ interface FinTrackApiService {
     suspend fun getLedger(
         @Query("from") from: String? = null,
         @Query("to") to: String? = null,
-        @Query("search") search: String? = null
+        @Query("search") search: String? = null,
+        @Query("needsReview") needsReview: Boolean? = null
     ): LedgerResponseDto
 
     @GET("expenses/trash")
     suspend fun getTrash(): List<LedgerRowDto>
+
+    @GET("expenses/payees")
+    suspend fun getPayees(): JsonElement
 
     @POST("expenses")
     suspend fun createExpense(@Body request: CreateExpenseRequest): JsonElement
@@ -65,7 +69,8 @@ interface FinTrackApiService {
     @PUT("expenses/{id}")
     suspend fun updateExpense(
         @Path("id") id: String,
-        @Body request: UpdateExpenseRequest
+        @Body request: UpdateExpenseRequest,
+        @Query("dryRun") dryRun: Int? = null
     ): JsonElement
 
     @DELETE("expenses/{id}")
@@ -91,6 +96,9 @@ interface FinTrackApiService {
 
     @POST("paycheques")
     suspend fun createPaycheque(@Body request: CreatePaychequeRequest): JsonElement
+
+    @POST("import/review/confirm")
+    suspend fun confirmReviewRows(@Body request: ConfirmReviewRequest): JsonElement
 
     // --- Credit Cards ---
 
@@ -272,8 +280,14 @@ interface FinTrackApiService {
     @GET("settings/ai-usage")
     suspend fun getAiUsage(): JsonElement
 
+    @PUT("settings/ai-daily-cap")
+    suspend fun setAiDailyCap(@Body request: SetAiDailyCapRequest): JsonElement
+
     @GET("settings/pay")
     suspend fun getPaySettings(): PaySettingsDto
+
+    @PUT("settings/pay-title")
+    suspend fun setPayTitle(@Body request: JsonObject): JsonElement
 
     @PUT("settings/expected-pay")
     suspend fun setExpectedPay(@Body request: SetExpectedPayRequest): JsonElement

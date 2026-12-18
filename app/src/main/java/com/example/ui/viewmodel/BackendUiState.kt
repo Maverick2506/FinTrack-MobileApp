@@ -56,5 +56,21 @@ data class ServerParityState(
     val subscriptionSuggestions: List<SubscriptionSuggestion> = emptyList(),
     val serverNetWorthHistory: List<NetWorthSnapshotPoint>? = null,
     val forecastEstimateIncome: Boolean = true,
-    val aiUsage: AiUsageStatus? = null
+    val aiUsage: AiUsageStatus? = null,
+    val payTitle: String? = null,
+    val payIncomeNames: List<String> = emptyList(),
+    val payeeSuggestions: List<String> = emptyList(),
+    val reviewTransactions: List<Transaction>? = null,
+    val isLoadingReview: Boolean = false
 )
+
+data class PendingEditSeriesConfirm(
+    val title: String,
+    val removedUpcomingCount: Int,
+    val removedUpcomingTotal: Double,
+    val transaction: Transaction,
+    val clearTargetAccount: Boolean,
+    val clearCreditCard: Boolean,
+    val successMessage: String
+)
+

@@ -57,6 +57,7 @@ data class Transaction(
     val isTaxExclusive: Boolean? = null,
     val taxRate: Double? = null,
     val baseAmount: Double? = null,
+    val needsReview: Boolean = false,
     val deletedAt: Long? = null
 )
 

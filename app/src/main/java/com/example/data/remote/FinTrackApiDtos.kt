@@ -172,6 +172,7 @@ data class LedgerRowDto(
     val isTaxExclusive: Boolean? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val taxRate: Double? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val baseAmount: Double? = null,
+    val needsReview: Boolean = false,
     val deletedAt: String? = null
 )
 
@@ -505,7 +506,16 @@ data class SetForecastBufferRequest(
 
 @Serializable
 data class PaySettingsDto(
-    val expectedPay: ExpectedPayDto? = null
+    val expectedPay: ExpectedPayDto? = null,
+    val payTitle: String? = null,
+    val title: String? = null,
+    val selectedTitle: String? = null,
+    val incomeNames: List<String>? = null,
+    val incomeTitles: List<String>? = null,
+    val titles: List<String>? = null,
+    val incomes: List<JsonElement>? = null,
+    val candidates: List<JsonElement>? = null,
+    val options: List<JsonElement>? = null
 )
 
 @Serializable
@@ -639,4 +649,15 @@ data class AdjustToZeroRequest(
 data class ForecastEstimateIncomeDto(
     val enabled: Boolean = true
 )
+
+@Serializable
+data class SetAiDailyCapRequest(
+    val cap: Int
+)
+
+@Serializable
+data class ConfirmReviewRequest(
+    val ids: List<String>
+)
+
 
