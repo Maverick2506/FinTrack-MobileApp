@@ -267,4 +267,62 @@ class FinTrackRepositoryTest {
         assertEquals(1, merged.settings.investmentAccounts.size)
         assertNotNull(merged.settings.recentQuickAdds.firstOrNull())
     }
+
+    @Test
+    fun debtPayment_editAmountFrom150To175_updatesDebtTo325AndCheckingTo1825() {
+        val (repo, _) = newRepo(baseSnapshot())
+
+        val payment = Transaction(
+            id = "tx-debt-pay-1",
+            name = "Payment for Car Loan",
+            amount = 150.0,
+            type = TransactionType.TRANSFER,
+            category = "Debt",
+            date = "2026-05-05",
+            accountId = "checking",
+            accountName = "Primary Checking",
+            accountType = AccountType.CHECKING,
+            toAccountId = "debt-1",
+            toAccountName = "Car Loan",
+            isPaid = true,
+            recurringGroupId = "rg-car-loan"
+        )
+        repo.upsertTransaction(payment, isNew = true)
+
+        assertEquals(1850.0, repo.snapshot.value.settings.checkingBalance, 0.001)
+        assertEquals(350.0, repo.snapshot.value.debts.first { it.id == "debt-1" }.totalRemaining, 0.001)
+
+        val existing = repo.snapshot.value.transactions.first { it.id == "tx-debt-pay-1" }
+        val edited = existing.copy(amount = 175.0)
+        repo.upsertTransaction(edited, isNew = false)
+
+        val afterEdit = repo.snapshot.value
+        assertEquals(1825.0, afterEdit.settings.checkingBalance, 0.001)
+        assertEquals(325.0, afterEdit.debts.first { it.id == "debt-1" }.totalRemaining, 0.001)
+        val savedTx = afterEdit.transactions.first { it.id == "tx-debt-pay-1" }
+        assertEquals("debt-1", savedTx.toAccountId)
+        assertEquals("rg-car-loan", savedTx.recurringGroupId)
+    }
+
+    @Test
+    fun pastDatedCardCharge_alreadyInCardBalance_doesNotAlterCardBalance() {
+        val (repo, _) = newRepo(baseSnapshot())
+
+        val historicalCharge = Transaction(
+            id = "tx-hist-1",
+            name = "Past Coffee",
+            amount = 12.50,
+            type = TransactionType.EXPENSE,
+            category = "Food & Drink",
+            date = "2026-04-01",
+            accountId = "card-1",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = true
+        )
+        repo.upsertTransaction(historicalCharge, isNew = true, applyBalanceEffect = false)
+
+        assertEquals(200.0, repo.snapshot.value.creditCards.first { it.id == "card-1" }.currentBalance, 0.001)
+        assertTrue(repo.snapshot.value.transactions.any { it.id == "tx-hist-1" })
+    }
 }

@@ -206,7 +206,11 @@ class FinTrackRepository internal constructor(
 
     // --- Transactions ---
 
-    fun upsertTransaction(tx: Transaction, isNew: Boolean) {
+    fun upsertTransaction(
+        tx: Transaction,
+        isNew: Boolean,
+        applyBalanceEffect: Boolean = true
+    ) {
         mutate { state ->
             val previous = state.transactions.firstOrNull { it.id == tx.id }
             var balances = state.toBalanceState()
@@ -216,8 +220,8 @@ class FinTrackRepository internal constructor(
                 balances = applyBalanceDelta(balances, previous, reverse = true)
             }
 
-            // Apply new balance impact if paid
-            if (tx.isPaid && tx.deletedAt == null) {
+            // Apply new balance impact if paid and not already counted in card balance
+            if (applyBalanceEffect && tx.isPaid && tx.deletedAt == null) {
                 balances = applyBalanceDelta(balances, tx, reverse = false)
             }
 

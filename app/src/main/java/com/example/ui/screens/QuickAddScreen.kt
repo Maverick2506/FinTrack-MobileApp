@@ -91,9 +91,15 @@ fun QuickAddScreen(
     val draft = remember(parsedDraft, selectedDateOverride) {
         val overrideLocal = selectedDateOverride?.let { FormatUtils.parseDateOrNull(it) }
         if (overrideLocal != null) {
+            val today = FormatUtils.torontoToday()
             parsedDraft.copy(
                 date = overrideLocal.toString(),
-                isPaid = !overrideLocal.isAfter(FormatUtils.torontoToday())
+                isPaid = !overrideLocal.isAfter(today),
+                applyToBalance = if (
+                    parsedDraft.type == TransactionType.EXPENSE &&
+                    parsedDraft.accountType == com.example.data.model.AccountType.CREDIT_CARD &&
+                    overrideLocal.isBefore(today)
+                ) true else null
             )
         } else {
             parsedDraft

@@ -85,4 +85,18 @@ class QuickAddParserTest {
         val draft = QuickAddParser.parse("   ", creditCards = cards, today = wednesday)
         assertFalse(draft.isValid)
     }
+
+    @Test
+    fun parse_pastDatedCardCharge_setsApplyToBalanceTrue() {
+        val pastCard = QuickAddParser.parse("18.50 coffee visa on 2026-05-01", creditCards = cards, today = wednesday)
+        assertTrue(pastCard.isValid)
+        assertEquals(AccountType.CREDIT_CARD, pastCard.accountType)
+        assertEquals(true, pastCard.applyToBalance)
+
+        val todayCard = QuickAddParser.parse("18.50 coffee visa", creditCards = cards, today = wednesday)
+        assertEquals(null, todayCard.applyToBalance)
+
+        val pastChecking = QuickAddParser.parse("18.50 coffee checking on 2026-05-01", creditCards = cards, today = wednesday)
+        assertEquals(null, pastChecking.applyToBalance)
+    }
 }

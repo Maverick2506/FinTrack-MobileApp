@@ -192,13 +192,29 @@ class FinTrackBackendSync internal constructor(
 
     // --- Mutations ---
 
-    suspend fun upsertTransaction(tx: Transaction, isNew: Boolean): Result<Unit> =
+    suspend fun upsertTransaction(
+        tx: Transaction,
+        isNew: Boolean,
+        applyToBalance: Boolean? = null,
+        clearTargetAccount: Boolean = false,
+        clearCreditCard: Boolean = false
+    ): Result<Unit> =
         withContext(ioDispatcher) {
             runSuspendCatching {
                 val api = apiProvider()
                 val recKey = tx.recurrence.toApiKey()
                 val cleanNotes = tx.notes.trim().takeIf { it.isNotEmpty() }
                 val cleanTags = tx.tags.takeIf { it.isNotEmpty() }
+                val hasTarget = !tx.toAccountId.isNullOrBlank()
+                val taxExclusive = tx.isTaxExclusive == true
+                val sendAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else tx.amount
+                val sendTaxExclusive = when {
+                    taxExclusive -> true
+                    !isNew && tx.isTaxExclusive == false -> false
+                    else -> null
+                }
+                val sendTaxRate = if (taxExclusive) tx.taxRate else null
+                val sendBaseAmount = if (taxExclusive) (tx.baseAmount ?: tx.amount) else null
 
                 if (isNew) {
                     if (tx.type == TransactionType.INCOME) {
@@ -216,11 +232,16 @@ class FinTrackBackendSync internal constructor(
                         api.createExpense(
                             CreateExpenseRequest(
                                 name = tx.name,
-                                amount = tx.amount,
+                                amount = sendAmount,
                                 dueDate = tx.date,
                                 category = tx.category,
                                 isPaid = tx.isPaid,
-                                creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+                                creditCardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+                                targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
+                                applyToBalance = applyToBalance,
+                                isTaxExclusive = sendTaxExclusive,
+                                taxRate = sendTaxRate,
+                                baseAmount = sendBaseAmount,
                                 recurrence = recKey,
                                 notes = cleanNotes,
                                 tags = cleanTags
@@ -229,19 +250,26 @@ class FinTrackBackendSync internal constructor(
                     }
                 } else {
                     val isIncome = tx.type == TransactionType.INCOME
+                    val cardId = if (!hasTarget && tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null
                     api.updateExpense(
                         id = tx.id,
                         request = UpdateExpenseRequest(
                             name = tx.name,
-                            amount = tx.amount,
+                            amount = if (isIncome) tx.amount else sendAmount,
                             dueDate = if (isIncome) null else tx.date,
                             paymentDate = if (isIncome) tx.date else null,
                             category = tx.category,
                             isPaid = tx.isPaid,
-                            creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+                            creditCardId = cardId,
+                            targetAccountId = tx.toAccountId?.takeIf { it.isNotBlank() },
+                            isTaxExclusive = if (isIncome) null else sendTaxExclusive,
+                            taxRate = if (isIncome) null else sendTaxRate,
+                            baseAmount = if (isIncome) null else sendBaseAmount,
                             recurrence = recKey,
                             notes = cleanNotes,
-                            tags = cleanTags
+                            tags = cleanTags,
+                            clearTargetAccount = clearTargetAccount && !hasTarget,
+                            clearCreditCard = (clearCreditCard || hasTarget) && cardId == null
                         )
                     )
                 }
@@ -522,6 +550,7 @@ class FinTrackBackendSync internal constructor(
         runSuspendCatching {
             val api = apiProvider()
             val freqKey = debt.paymentFrequency.toApiKey().takeIf { it != "none" } ?: "monthly"
+            val dueDate = if (debt.autoPay) debt.nextDueDate?.takeIf { it.isNotBlank() } else null
             if (isNew) {
                 api.createDebt(
                     CreateDebtRequest(
@@ -529,6 +558,7 @@ class FinTrackBackendSync internal constructor(
                         totalAmount = debt.totalAmount,
                         monthlyPayment = debt.monthlyPayment.takeIf { it > 0.0 },
                         autoPay = debt.autoPay,
+                        nextDueDate = dueDate,
                         paymentFrequency = freqKey,
                         interestRate = debt.interestRate
                     )
@@ -542,8 +572,10 @@ class FinTrackBackendSync internal constructor(
                         totalRemaining = debt.totalRemaining,
                         monthlyPayment = debt.monthlyPayment,
                         autoPay = debt.autoPay,
+                        nextDueDate = dueDate,
                         paymentFrequency = freqKey,
-                        interestRate = debt.interestRate
+                        interestRate = debt.interestRate,
+                        clearNextDueDate = !debt.autoPay
                     )
                 )
             }
@@ -576,6 +608,7 @@ class FinTrackBackendSync internal constructor(
         withContext(ioDispatcher) {
             runSuspendCatching {
                 val api = apiProvider()
+                val sendRoomYear = if (goal.registeredType != null) goal.roomYear else null
                 if (isNew) {
                     api.createSavingsGoal(
                         CreateSavingsGoalRequest(
@@ -584,7 +617,8 @@ class FinTrackBackendSync internal constructor(
                             currentAmount = goal.currentAmount,
                             targetDate = goal.targetDate,
                             registeredType = goal.registeredType?.name,
-                            contributionRoom = goal.contributionRoom
+                            contributionRoom = goal.contributionRoom,
+                            roomYear = sendRoomYear
                         )
                     )
                 } else {
@@ -596,7 +630,8 @@ class FinTrackBackendSync internal constructor(
                             currentAmount = goal.currentAmount,
                             targetDate = goal.targetDate,
                             registeredType = goal.registeredType?.name,
-                            contributionRoom = goal.contributionRoom
+                            contributionRoom = goal.contributionRoom,
+                            roomYear = sendRoomYear
                         )
                     )
                 }
@@ -806,6 +841,9 @@ class FinTrackBackendSync internal constructor(
             recurringGroupId = recurringGroupId,
             notes = notes.orEmpty(),
             tags = tags.orEmpty(),
+            isTaxExclusive = isTaxExclusive,
+            taxRate = taxRate,
+            baseAmount = baseAmount,
             deletedAt = deletedMillis
         )
     }
@@ -829,6 +867,7 @@ class FinTrackBackendSync internal constructor(
         paymentFrequency = Recurrence.fromKey(paymentFrequency),
         interestRate = interestRate,
         autoPay = autoPay,
+        nextDueDate = nextDueDate?.takeIf { it.isNotBlank() },
         isActive = isActive && !isArchived && !isPaidDown && totalRemaining > 0.0
     )
 
@@ -846,6 +885,7 @@ class FinTrackBackendSync internal constructor(
             RegisteredAccountType.entries.firstOrNull { it.name == raw }
         },
         contributionRoom = contributionRoom,
+        roomYear = roomYear,
         contributedLast90Days = contributedLast90Days
     )
 
