@@ -64,6 +64,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            // Run each test class in a fresh JVM so app walkthrough tests can't leak state into each other.
+            all { it.forkEvery = 1 }
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -99,4 +107,10 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.ext.junit)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.ui.test.junit4)
+    testImplementation(libs.okhttp.mockwebserver)
+    debugImplementation(libs.androidx.ui.test.manifest)
 }
