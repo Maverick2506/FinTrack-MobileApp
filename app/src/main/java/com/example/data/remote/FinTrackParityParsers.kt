@@ -39,6 +39,10 @@ data class AccountDeleteImpact(
     val accountType: String?,
     val balance: Double?,
     val hasBalance: Boolean,
+    val canRetire: Boolean? = null,
+    val unpaidCount: Int = 0,
+    val unpaidTotal: Double = 0.0,
+    val unpaidTitles: List<String> = emptyList(),
     val linkedTransactionCount: Int?,
     val recurringCount: Int?,
     val message: String?,
@@ -182,10 +186,13 @@ object FinTrackParityParsers {
             )
         }
         val title = obj.str("seriesName", "name", "title") ?: fallbackTitle
+        val alreadyEnded = obj.boolVal("alreadyEnded", "already_ended") == true
         val count = obj.intVal(
+            "removedUpcomingCount", "removed_upcoming_count",
             "affectedCount", "deletedCount", "futureCount", "removedCount",
             "wouldDelete", "wouldRemove", "count", "upcomingCount", "transactionsCount"
         )
+        val removedTotal = obj.doubleVal("removedUpcomingTotal", "removed_upcoming_total", "totalAmount", "total")
         val details = mutableListOf<String>()
         val itemsArr = obj.array("affected", "transactions", "upcoming", "items", "dates")
         if (itemsArr != null) {
@@ -216,9 +223,17 @@ object FinTrackParityParsers {
         if (keptCount != null && keptCount > 0) {
             details.add("$keptCount past/paid occurrence${if (keptCount == 1) "" else "s"} will be kept.")
         }
-        val message = customMessage ?: when {
-            effectiveCount != null && effectiveCount > 0 ->
-                "This will end \"$title\" and remove $effectiveCount future scheduled occurrence${if (effectiveCount == 1) "" else "s"}."
+        val message = when {
+            alreadyEnded ->
+                "\"$title\" has already ended."
+            customMessage != null -> customMessage
+            effectiveCount != null && effectiveCount > 0 -> {
+                val itemWord = if (effectiveCount == 1) "upcoming item" else "upcoming items"
+                val totalSuffix = if (removedTotal != null) {
+                    " (${FormatUtils.formatCurrency(abs(removedTotal))})"
+                } else ""
+                "This will end \"$title\" and remove $effectiveCount $itemWord$totalSuffix."
+            }
             effectiveCount == 0 ->
                 "No future unpaid occurrences remain for \"$title\". Ending the series will stop future scheduling."
             else ->
@@ -266,25 +281,29 @@ object FinTrackParityParsers {
             ?: fallbackBalance
         val hasBalance = obj.boolVal("hasBalance", "nonZeroBalance")
             ?: ((balance ?: 0.0).let { abs(it) > 0.005 })
+        val canRetire = obj.boolVal("canRetire", "can_retire")
+        val unpaidObj = obj.obj("unpaid")
+        val unpaidCount = unpaidObj?.intVal("count") ?: 0
+        val unpaidTotal = unpaidObj?.doubleVal("total") ?: 0.0
+        val unpaidTitles = unpaidObj?.array("titles")
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
         val txCount = obj.intVal(
             "transactionCount", "transactionsCount", "linkedTransactions",
             "linkedTransactionCount", "expenseCount", "historyCount"
         )
         val recurringCount = obj.intVal(
             "recurringCount", "activeRecurringCount", "subscriptionsCount", "scheduledCount"
-        )
+        ) ?: obj.array("series")?.size?.takeIf { it > 0 }
         val message = obj.str("message", "summary", "description")
         val warning = obj.str("warning", "caution", "note")
 
         val details = mutableListOf<String>()
-        if (balance != null) {
-            details.add("Current balance: ${FormatUtils.formatCurrency(balance)}")
-        }
         if (txCount != null) {
             details.add("$txCount linked transaction${if (txCount == 1) "" else "s"} will remain in history")
         }
         if (recurringCount != null && recurringCount > 0) {
-            details.add("$recurringCount recurring rule${if (recurringCount == 1) "" else "s"} or schedule${if (recurringCount == 1) "" else "s"} affected")
+            details.add("$recurringCount recurring series affected")
         }
         obj.array("impacts", "warnings", "details", "notes")?.forEach { el ->
             (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { details.add(it) }
@@ -296,6 +315,10 @@ object FinTrackParityParsers {
             accountType = type,
             balance = balance,
             hasBalance = hasBalance,
+            canRetire = canRetire,
+            unpaidCount = unpaidCount,
+            unpaidTotal = unpaidTotal,
+            unpaidTitles = unpaidTitles,
             linkedTransactionCount = txCount,
             recurringCount = recurringCount,
             message = message,
@@ -323,7 +346,9 @@ object FinTrackParityParsers {
                 ?: "server-sub-$index"
             val groupId = obj.str("recurringGroupId", "recurring_group_id") ?: rawId
             val name = obj.str("name", "title", "merchant", "description") ?: "Subscription"
-            val amount = obj.doubleVal("amount", "price", "cost", "averageAmount") ?: 0.0
+            val amount = obj.doubleVal(
+                "latestAmount", "baseAmount", "amount", "price", "cost", "averageAmount"
+            ) ?: 0.0
             val category = obj.str("category") ?: "Subscriptions"
             val recRaw = obj.str("recurrence", "frequency", "cadence", "interval", "billingCycle") ?: "monthly"
             val recurrence = Recurrence.fromKey(recRaw).let {
@@ -334,9 +359,12 @@ object FinTrackParityParsers {
                 "dueDate", "due_date", "date", "lastDate", "last_date"
             ) ?: FormatUtils.torontoToday().toString()
             val accountId = obj.str("accountId", "account_id", "creditCardId", "fromAccountId") ?: "checking"
-            val accountName = obj.str("accountName", "account_name", "account", "fromAccount") ?: "Primary Checking"
+            val accountName = obj.str("payingAccount", "accountName", "account_name", "account", "fromAccount")
+                ?: "Primary Checking"
             val accountTypeStr = obj.str("accountType", "account_type", "fromAccountType")
+            val isCreditCard = obj.boolVal("isCreditCard", "is_credit_card") == true
             val accountType = if (
+                isCreditCard ||
                 obj.str("creditCardId") != null ||
                 accountTypeStr.equals("CREDIT_CARD", ignoreCase = true)
             ) {
@@ -405,7 +433,7 @@ object FinTrackParityParsers {
     fun parseServerNetWorthHistory(element: JsonElement): List<NetWorthSnapshotPoint> {
         val arr: JsonArray = when (element) {
             is JsonArray -> element
-            is JsonObject -> element.array("history", "points", "months", "series", "data") ?: return emptyList()
+            is JsonObject -> element.array("snapshots", "history", "points", "months", "series", "data") ?: return emptyList()
             else -> return emptyList()
         }
         return arr.mapNotNull { el ->
@@ -638,8 +666,8 @@ object FinTrackParityParsers {
 
     fun parseAiUsage(element: JsonElement): AiUsageStatus {
         val obj = element as? JsonObject ?: return AiUsageStatus()
-        val used = obj.intVal("used", "usedToday", "count", "requestsToday", "callsToday", "dailyUsed") ?: 0
-        val limit = obj.intVal("limit", "dailyLimit", "max", "maxPerDay", "quota")
+        val used = obj.intVal("calls", "used", "usedToday", "count", "requestsToday", "callsToday", "dailyUsed") ?: 0
+        val limit = obj.intVal("cap", "limit", "dailyLimit", "max", "maxPerDay", "quota")
         val remaining = obj.intVal("remaining", "left", "remainingToday")
             ?: limit?.let { max(0, it - used) }
         val resetAt = obj.str("resetAt", "resetsAt", "resetTime", "nextReset")

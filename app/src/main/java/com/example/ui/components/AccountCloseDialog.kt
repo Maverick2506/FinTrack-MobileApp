@@ -167,6 +167,31 @@ fun AccountCloseDialog(
                             style = MaterialTheme.typography.titleSmall,
                             color = Zinc100
                         )
+                        if (imp.unpaidCount > 0) {
+                            val itemWord = if (imp.unpaidCount == 1) "unpaid item" else "unpaid items"
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AmberSurface)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "${imp.unpaidCount} $itemWord (total ${FormatUtils.formatCurrency(imp.unpaidTotal)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Amber300
+                                )
+                                imp.unpaidTitles.forEach { title ->
+                                    Text(
+                                        text = "• $title",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Zinc100
+                                    )
+                                }
+                            }
+                        }
                         if (imp.details.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 imp.details.forEach { detail ->
@@ -274,16 +299,27 @@ fun AccountCloseDialog(
                     }
 
                     // Option 3: Archive (existing delete behavior)
-                    OutlinedButton(
-                        onClick = {
-                            onDismiss()
-                            onArchive()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("account_close_archive_button")
-                    ) {
-                        Text("Archive", color = Rose400)
+                    val canArchive = impact?.canRetire != false
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onArchive()
+                            },
+                            enabled = canArchive,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("account_close_archive_button")
+                        ) {
+                            Text("Archive", color = if (canArchive) Rose400 else Zinc500)
+                        }
+                        if (!canArchive) {
+                            Text(
+                                text = "Archive is available once the balance is $0.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc400
+                            )
+                        }
                     }
                 }
             }
