@@ -181,6 +181,7 @@ data class UpdateExpenseRequest(
     val name: String? = null,
     val amount: Double? = null,
     @SerialName("due_date") val dueDate: String? = null,
+    @SerialName("payment_date") val paymentDate: String? = null,
     val category: String? = null,
     @SerialName("is_paid") val isPaid: Boolean? = null,
     val creditCardId: String? = null,
@@ -198,18 +199,6 @@ data class CreatePaychequeRequest(
     val notes: String? = null,
     val tags: List<String>? = null,
     val clientRef: String? = null
-)
-
-// TODO(verify backend): Confirm PUT /api/paycheques/{id} request schema on backend
-@Serializable
-data class UpdatePaychequeRequest(
-    val name: String? = null,
-    val amount: Double? = null,
-    @SerialName("payment_date") val paymentDate: String? = null,
-    @SerialName("is_paid") val isPaid: Boolean? = null,
-    val recurrence: String? = null,
-    val notes: String? = null,
-    val tags: List<String>? = null
 )
 
 @Serializable

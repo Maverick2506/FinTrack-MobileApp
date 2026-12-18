@@ -21,10 +21,9 @@ import java.io.IOException
 class FinTrackBackendSyncTest {
 
     private open class StubApiService : FinTrackApiService {
-        var updatedPaychequeIds = mutableListOf<String>()
-        var updatedExpenseIds = mutableListOf<String>()
-        var restoredPaychequeIds = mutableListOf<String>()
-        var restoredExpenseIds = mutableListOf<String>()
+        val updatedExpenses = mutableListOf<Pair<String, UpdateExpenseRequest>>()
+        val deletedExpenseIds = mutableListOf<String>()
+        val restoredExpenseIds = mutableListOf<String>()
 
         override suspend fun getHealth(): HealthResponse = HealthResponse()
         override suspend fun login(request: LoginRequest): LoginResponse = LoginResponse("tok")
@@ -49,24 +48,18 @@ class FinTrackBackendSyncTest {
         override suspend fun getTrash(): List<LedgerRowDto> = emptyList()
         override suspend fun createExpense(request: CreateExpenseRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun updateExpense(id: String, request: UpdateExpenseRequest): JsonElement {
-            updatedExpenseIds.add(id)
+            updatedExpenses.add(id to request)
             return JsonObject(emptyMap())
         }
-        override suspend fun deleteExpense(id: String): Response<Unit> = Response.success(Unit)
+        override suspend fun deleteExpense(id: String): Response<Unit> {
+            deletedExpenseIds.add(id)
+            return Response.success(Unit)
+        }
         override suspend fun restoreExpenses(request: RestoreExpensesRequest): JsonElement {
             restoredExpenseIds.addAll(request.ids)
             return JsonObject(emptyMap())
         }
         override suspend fun createPaycheque(request: CreatePaychequeRequest): JsonElement = JsonObject(emptyMap())
-        override suspend fun updatePaycheque(id: String, request: UpdatePaychequeRequest): JsonElement {
-            updatedPaychequeIds.add(id)
-            return JsonObject(emptyMap())
-        }
-        override suspend fun deletePaycheque(id: String): Response<Unit> = Response.success(Unit)
-        override suspend fun restorePaycheques(request: RestoreExpensesRequest): JsonElement {
-            restoredPaychequeIds.addAll(request.ids)
-            return JsonObject(emptyMap())
-        }
         override suspend fun getCreditCards(): List<CreditCardDto> = emptyList()
         override suspend fun createCreditCard(request: CreateCreditCardRequest): CreditCardDto = error("unused")
         override suspend fun updateCreditCard(id: String, request: UpdateCreditCardRequest): CreditCardDto = error("unused")
@@ -183,7 +176,7 @@ class FinTrackBackendSyncTest {
     }
 
     @Test
-    fun incomeMutations_routeToPaychequesEndpoints_andExpensesRouteToExpensesEndpoints() = runTest {
+    fun allTransactionTypes_useExpenseEndpointsForUpdateMarkPaidDeleteAndRestore() = runTest {
         val api = StubApiService()
         val sync = newSync(api)
 
@@ -201,20 +194,28 @@ class FinTrackBackendSyncTest {
             amount = 1500.0,
             type = TransactionType.EXPENSE,
             category = "Essentials",
-            date = "2026-05-01"
+            date = "2026-05-02"
         )
 
         sync.upsertTransaction(income, isNew = false)
         sync.markTransactionPaid(income)
+        sync.softDeleteTransaction(income)
         sync.restoreTransaction(income)
 
         sync.upsertTransaction(expense, isNew = false)
         sync.markTransactionPaid(expense)
+        sync.softDeleteTransaction(expense)
         sync.restoreTransaction(expense)
 
-        assertEquals(listOf("inc-1", "inc-1"), api.updatedPaychequeIds)
-        assertEquals(listOf("inc-1"), api.restoredPaychequeIds)
-        assertEquals(listOf("exp-1", "exp-1"), api.updatedExpenseIds)
-        assertEquals(listOf("exp-1"), api.restoredExpenseIds)
+        assertEquals(listOf("inc-1", "inc-1", "exp-1", "exp-1"), api.updatedExpenses.map { it.first })
+        val incomeEditReq = api.updatedExpenses[0].second
+        assertEquals("2026-05-01", incomeEditReq.paymentDate)
+        assertEquals(null, incomeEditReq.dueDate)
+        val expenseEditReq = api.updatedExpenses[2].second
+        assertEquals("2026-05-02", expenseEditReq.dueDate)
+        assertEquals(null, expenseEditReq.paymentDate)
+
+        assertEquals(listOf("inc-1", "exp-1"), api.deletedExpenseIds)
+        assertEquals(listOf("inc-1", "exp-1"), api.restoredExpenseIds)
     }
 }

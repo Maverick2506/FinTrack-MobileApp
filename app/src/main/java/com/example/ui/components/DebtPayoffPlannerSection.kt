@@ -110,7 +110,8 @@ fun DebtPayoffPlannerSection(
     val cardsWithBalance = remember(creditCards) { creditCards.filter { it.currentBalance > 0.0 } }
     val cardDebts = remember(cardsWithBalance) { DebtMath.creditCardsAsDebts(cardsWithBalance) }
     val plannedLiabilities = remember(activeDebts, cardDebts, includeCards) {
-        if (includeCards) activeDebts + cardDebts else activeDebts
+        val normalizedDebts = activeDebts.map { it.copy(totalRemaining = maxOf(0.0, it.totalRemaining)) }
+        if (includeCards) normalizedDebts + cardDebts else normalizedDebts
     }
 
     val comparison = remember(plannedLiabilities, extraMonthly, lumpSum, strategy) {

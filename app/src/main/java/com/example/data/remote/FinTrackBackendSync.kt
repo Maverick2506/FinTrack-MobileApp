@@ -228,36 +228,22 @@ class FinTrackBackendSync internal constructor(
                         )
                     }
                 } else {
-                    if (tx.type == TransactionType.INCOME) {
-                        // TODO(verify backend): Confirm PUT /api/paycheques/{id} updates paycheque records
-                        api.updatePaycheque(
-                            id = tx.id,
-                            request = UpdatePaychequeRequest(
-                                name = tx.name,
-                                amount = tx.amount,
-                                paymentDate = tx.date,
-                                isPaid = tx.isPaid,
-                                recurrence = recKey,
-                                notes = cleanNotes,
-                                tags = cleanTags
-                            )
+                    val isIncome = tx.type == TransactionType.INCOME
+                    api.updateExpense(
+                        id = tx.id,
+                        request = UpdateExpenseRequest(
+                            name = tx.name,
+                            amount = tx.amount,
+                            dueDate = if (isIncome) null else tx.date,
+                            paymentDate = if (isIncome) tx.date else null,
+                            category = tx.category,
+                            isPaid = tx.isPaid,
+                            creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
+                            recurrence = recKey,
+                            notes = cleanNotes,
+                            tags = cleanTags
                         )
-                    } else {
-                        api.updateExpense(
-                            id = tx.id,
-                            request = UpdateExpenseRequest(
-                                name = tx.name,
-                                amount = tx.amount,
-                                dueDate = tx.date,
-                                category = tx.category,
-                                isPaid = tx.isPaid,
-                                creditCardId = if (tx.accountType == AccountType.CREDIT_CARD) tx.accountId else null,
-                                recurrence = recKey,
-                                notes = cleanNotes,
-                                tags = cleanTags
-                            )
-                        )
-                    }
+                    )
                 }
                 Unit
             }
@@ -265,25 +251,14 @@ class FinTrackBackendSync internal constructor(
 
     suspend fun markTransactionPaid(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val api = apiProvider()
-            if (tx.type == TransactionType.INCOME) {
-                // TODO(verify backend): Confirm PUT /api/paycheques/{id} supports is_paid updates
-                api.updatePaycheque(tx.id, UpdatePaychequeRequest(isPaid = true))
-            } else {
-                api.updateExpense(tx.id, UpdateExpenseRequest(isPaid = true))
-            }
+            apiProvider().updateExpense(tx.id, UpdateExpenseRequest(isPaid = true))
             Unit
         }
     }
 
     suspend fun softDeleteTransaction(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val api = apiProvider()
-            val response = if (tx.type == TransactionType.INCOME) {
-                api.deletePaycheque(tx.id)
-            } else {
-                api.deleteExpense(tx.id)
-            }
+            val response = apiProvider().deleteExpense(tx.id)
             if (!response.isSuccessful) {
                 throw retrofit2.HttpException(response)
             }
@@ -292,14 +267,7 @@ class FinTrackBackendSync internal constructor(
 
     suspend fun restoreTransaction(tx: Transaction): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val api = apiProvider()
-            val request = RestoreExpensesRequest(ids = listOf(tx.id))
-            if (tx.type == TransactionType.INCOME) {
-                // TODO(verify backend): Confirm POST /api/paycheques/restore restores soft-deleted paycheques
-                api.restorePaycheques(request)
-            } else {
-                api.restoreExpenses(request)
-            }
+            apiProvider().restoreExpenses(RestoreExpensesRequest(ids = listOf(tx.id)))
             Unit
         }
     }

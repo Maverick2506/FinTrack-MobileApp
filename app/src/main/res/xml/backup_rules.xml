@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <exclude domain="file" path="fintrack_store_v1.json" />
     <exclude domain="sharedpref" path="fintrack_backend_auth_v1.xml" />
 </full-backup-content>

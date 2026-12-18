@@ -120,7 +120,7 @@ fun DebtsScreen(
     var syncingDebt by remember { mutableStateOf<Debt?>(null) }
     var showArchived by remember { mutableStateOf(false) }
 
-    val totalRemaining = activeDebts.sumOf { it.totalRemaining }
+    val totalRemaining = activeDebts.sumOf { max(0.0, it.totalRemaining) }
     val totalPrincipal = allDebts.sumOf { it.totalAmount }
     val totalPaid = max(0.0, totalPrincipal - totalRemaining)
     val totalMonthly = activeDebts.sumOf { DebtMath.normalizeMonthlyPayment(it.monthlyPayment, it.paymentFrequency) }
@@ -260,10 +260,11 @@ fun DebtsScreen(
                         items(activeDebts, key = { it.id }) { debt ->
                             val singleSim = remember(debt) { DebtMath.simulate(listOf(debt), 0.0) }
                             val detail = singleSim.perDebt.firstOrNull()
+                            val displayRemaining = max(0.0, debt.totalRemaining)
                             val progress = if (debt.totalAmount > 0.0) {
-                                ((debt.totalAmount - debt.totalRemaining) / debt.totalAmount).coerceIn(0.0, 1.0)
+                                ((debt.totalAmount - displayRemaining) / debt.totalAmount).coerceIn(0.0, 1.0)
                             } else 0.0
-                            val paidAmt = max(0.0, debt.totalAmount - debt.totalRemaining)
+                            val paidAmt = max(0.0, debt.totalAmount - displayRemaining)
                             val rank = priorityRankMap[debt.id]
 
                             GlassPanel(modifier = Modifier.fillMaxWidth()) {
@@ -320,7 +321,7 @@ fun DebtsScreen(
                                 Spacer(Modifier.height(10.dp))
                                 Text("Remaining", style = MaterialTheme.typography.labelSmall, color = Zinc500)
                                 MoneyText(
-                                    text = FormatUtils.formatCurrency(debt.totalRemaining),
+                                    text = FormatUtils.formatCurrency(displayRemaining),
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = Zinc100
                                 )
@@ -536,22 +537,24 @@ fun DebtsScreen(
     }
 
     payingDebt?.let { debt ->
+        val displayRemaining = max(0.0, debt.totalRemaining)
         AmountActionDialog(
             title = "Pay ${debt.name}",
-            subtitle = "Remaining balance: ${FormatUtils.formatCurrency(debt.totalRemaining)}. Deducts from Primary Checking.",
+            subtitle = "Remaining balance: ${FormatUtils.formatCurrency(displayRemaining)}. Deducts from Primary Checking.",
             confirmLabel = "Record Payment",
-            initialAmount = "%.2f".format(debt.monthlyPayment.coerceAtMost(debt.totalRemaining)),
+            initialAmount = "%.2f".format(debt.monthlyPayment.coerceAtMost(displayRemaining)),
             onDismiss = { payingDebt = null },
             onConfirm = { viewModel.payDebt(debt.id, it) }
         )
     }
 
     syncingDebt?.let { debt ->
+        val displayRemaining = max(0.0, debt.totalRemaining)
         AmountActionDialog(
             title = "Sync ${debt.name}",
             subtitle = "Enter the exact remaining balance shown on your lender statement.",
             confirmLabel = "Sync Balance",
-            initialAmount = "%.2f".format(debt.totalRemaining),
+            initialAmount = "%.2f".format(displayRemaining),
             allowZero = true,
             onDismiss = { syncingDebt = null },
             onConfirm = { viewModel.syncDebt(debt.id, it) }
@@ -568,7 +571,7 @@ private fun DebtEditorDialog(
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var totalText by remember { mutableStateOf(existing?.totalAmount?.let { "%.2f".format(it) } ?: "") }
-    var remText by remember { mutableStateOf(existing?.totalRemaining?.let { "%.2f".format(it) } ?: "") }
+    var remText by remember { mutableStateOf(existing?.totalRemaining?.let { "%.2f".format(max(0.0, it)) } ?: "") }
     var payText by remember { mutableStateOf(existing?.monthlyPayment?.let { "%.2f".format(it) } ?: "") }
     var aprText by remember { mutableStateOf(existing?.interestRate?.let { "%.2f".format(it) } ?: "") }
     var frequency by remember { mutableStateOf(existing?.paymentFrequency ?: Recurrence.MONTHLY) }

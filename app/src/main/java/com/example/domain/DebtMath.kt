@@ -204,7 +204,7 @@ object DebtMath {
         val extra = max(0.0, extraPerMonth)
         val initialLumpSum = max(0.0, lumpSum)
         val tracked = rawDebts.mapNotNull { d ->
-            val bal = roundCents(d.totalRemaining)
+            val bal = roundCents(max(0.0, d.totalRemaining))
             if (bal <= 0.0 || !d.isActive) return@mapNotNull null
             val minPay = normalizeMonthlyPayment(d.monthlyPayment, d.paymentFrequency)
             val apr = d.interestRate ?: 0.0
