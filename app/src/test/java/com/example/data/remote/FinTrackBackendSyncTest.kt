@@ -45,6 +45,9 @@ class FinTrackBackendSyncTest {
         val updatedDebts = mutableListOf<Pair<String, UpdateDebtRequest>>()
         val createdGoals = mutableListOf<CreateSavingsGoalRequest>()
         val updatedGoals = mutableListOf<Pair<String, UpdateSavingsGoalRequest>>()
+        val payCardRequests = mutableListOf<Pair<String, PayCreditCardRequest>>()
+        val scheduledCardPaymentRequests = mutableListOf<Pair<String, ScheduledCardPaymentRequest>>()
+        val monthlyTransferGoalIds = mutableListOf<String>()
         val deletedExpenseIds = mutableListOf<String>()
         val bulkDeletedExpenseIds = mutableListOf<String>()
         val restoredExpenseIds = mutableListOf<String>()
@@ -101,7 +104,12 @@ class FinTrackBackendSyncTest {
             )
         override suspend fun updateChecking(request: UpdateCheckingRequest): CheckingAccountDto =
             CheckingAccountDto(currentBalance = request.balance)
-        override suspend fun getLedger(from: String?, to: String?, search: String?): LedgerResponseDto =
+        override suspend fun getLedger(
+            from: String?,
+            to: String?,
+            search: String?,
+            needsReview: Boolean?
+        ): LedgerResponseDto =
             LedgerResponseDto(
                 rows = listOf(
                     LedgerRowDto(
@@ -115,11 +123,16 @@ class FinTrackBackendSyncTest {
                 )
             )
         override suspend fun getTrash(): List<LedgerRowDto> = emptyList()
+        override suspend fun getPayees(): JsonElement = buildJsonArray {}
         override suspend fun createExpense(request: CreateExpenseRequest): JsonElement {
             createdExpenses.add(request)
             return JsonObject(emptyMap())
         }
-        override suspend fun updateExpense(id: String, request: UpdateExpenseRequest): JsonElement {
+        override suspend fun updateExpense(
+            id: String,
+            request: UpdateExpenseRequest,
+            dryRun: Int?
+        ): JsonElement {
             updatedExpenses.add(id to request)
             return JsonObject(emptyMap())
         }
@@ -150,11 +163,22 @@ class FinTrackBackendSyncTest {
             return Response.success("Date,Name,Amount\n2026-12-01,Rent,1500.00".toResponseBody("text/csv".toMediaType()))
         }
         override suspend fun createPaycheque(request: CreatePaychequeRequest): JsonElement = JsonObject(emptyMap())
+        override suspend fun confirmReviewRows(request: ConfirmReviewRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun getCreditCards(): List<CreditCardDto> = emptyList()
         override suspend fun createCreditCard(request: CreateCreditCardRequest): CreditCardDto = error("unused")
         override suspend fun updateCreditCard(id: String, request: UpdateCreditCardRequest): CreditCardDto = error("unused")
         override suspend fun deleteCreditCard(id: String): Response<Unit> = Response.success(Unit)
-        override suspend fun payCreditCard(id: String, request: PaymentAmountRequest): CreditCardDto = error("unused")
+        override suspend fun payCreditCard(id: String, request: PayCreditCardRequest): JsonElement {
+            payCardRequests.add(id to request)
+            return JsonObject(emptyMap())
+        }
+        override suspend fun adjustScheduledCardPayment(
+            id: String,
+            request: ScheduledCardPaymentRequest
+        ): JsonElement {
+            scheduledCardPaymentRequests.add(id to request)
+            return JsonObject(emptyMap())
+        }
         override suspend fun getDebts(): List<DebtDto> = emptyList()
         override suspend fun createDebt(request: CreateDebtRequest): DebtDto {
             createdDebts.add(request)
@@ -176,7 +200,12 @@ class FinTrackBackendSyncTest {
             return SavingsGoalDto(id = id, name = request.name ?: "", roomYear = request.roomYear)
         }
         override suspend fun deleteSavingsGoal(id: String): Response<Unit> = Response.success(Unit)
+        override suspend fun getOneOffBills(): List<OneOffBillDto> = emptyList()
         override suspend fun contributeToSavingsGoal(id: String, request: PaymentAmountRequest): SavingsGoalDto = error("unused")
+        override suspend fun setupGoalMonthlyTransfer(id: String, request: JsonObject): JsonElement {
+            monthlyTransferGoalIds.add(id)
+            return JsonObject(emptyMap())
+        }
         override suspend fun reconcileAccount(id: String, request: ReconcileAccountRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun getAccountDeleteImpact(id: String): JsonElement = buildJsonObject {
             put("accountName", "Travel Visa")
@@ -269,7 +298,9 @@ class FinTrackBackendSyncTest {
             put("limit", 20)
             put("remaining", 17)
         }
+        override suspend fun setAiDailyCap(request: SetAiDailyCapRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun getPaySettings(): PaySettingsDto = PaySettingsDto()
+        override suspend fun setPayTitle(request: JsonObject): JsonElement = request
         override suspend fun setExpectedPay(request: SetExpectedPayRequest): JsonElement = JsonObject(emptyMap())
         override suspend fun clearExpectedPay(): Response<Unit> = Response.success(Unit)
         override suspend fun getDebtInterest(): DebtInterestSettingDto = DebtInterestSettingDto(true)
@@ -614,7 +645,12 @@ class FinTrackBackendSyncTest {
             explicitNulls = false
         }
         val api = object : StubApiService() {
-            override suspend fun getLedger(from: String?, to: String?, search: String?): LedgerResponseDto =
+            override suspend fun getLedger(
+                from: String?,
+                to: String?,
+                search: String?,
+                needsReview: Boolean?
+            ): LedgerResponseDto =
                 LedgerResponseDto(
                     rows = listOf(
                         LedgerRowDto(
@@ -766,5 +802,301 @@ class FinTrackBackendSyncTest {
         assertEquals(100.0, loadedTx.baseAmount!!, 0.001)
         assertEquals("2027-01-15", snap.debts.first { it.id == "debt-1" }.nextDueDate)
         assertEquals(2026, snap.savingsGoals.first { it.id == "goal-1" }.roomYear)
+    }
+
+    @Test
+    fun sinkingFundsAndCardFunds_parseSampleRepliesAndSendPayloads() = runTest {
+        val wireJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+
+        // 1. Parse sample GET /api/savings-goals reply with sinkingFund + monthlyTransfer
+        val goalsJson = """
+            [
+              {
+                "id": "goal-sf-1",
+                "name": "Car Insurance Fund",
+                "current_amount": 500,
+                "target_amount": null,
+                "linkedRecurringGroupId": "rg-ins",
+                "sinkingFund": {
+                  "linkedBill": {
+                    "recurringGroupId": "rg-ins",
+                    "title": "Car Insurance",
+                    "ended": false,
+                    "oneOff": false,
+                    "recurrence": "monthly",
+                    "amount": 1500,
+                    "nextDate": "2027-01-01",
+                    "fromChecking": true,
+                    "cardId": null
+                  },
+                  "targetAmount": 1500,
+                  "dueDate": "2027-01-01",
+                  "remaining": 1000,
+                  "monthly": 1000,
+                  "saved": 500,
+                  "ready": false,
+                  "overdue": false,
+                  "done": false,
+                  "paidOn": null,
+                  "billInForecast": false,
+                  "monthlyTransfer": {
+                    "recurringGroupId": "rg-xfer-1",
+                    "amount": 400,
+                    "dates": ["2026-12-18", "2027-01-18"],
+                    "until": "2027-01-18",
+                    "count": 2
+                  }
+                }
+              }
+            ]
+        """.trimIndent()
+        val parsedGoalDtos = wireJson.decodeFromString<List<SavingsGoalDto>>(goalsJson)
+
+        // 2. Parse sample GET /api/savings-goals/one-off-bills reply
+        val oneOffJson = """
+            [
+              {"id": "bill-1", "title": "Annual Property Tax", "amount": 1800, "date": "2027-03-15", "recurringGroupId": null},
+              {"id": "bill-2", "title": "Flight Tickets", "amount": 950, "date": "2027-05-01", "recurringGroupId": "rg-flight"}
+            ]
+        """.trimIndent()
+        val parsedOneOffDtos = wireJson.decodeFromString<List<OneOffBillDto>>(oneOffJson)
+
+        // 3. Parse sample GET /api/credit-cards reply with fundBills + statement.scheduledPayment
+        val cardsJson = """
+            [
+              {
+                "id": "card-1",
+                "name": "Visa Infinite",
+                "currentBalance": 1200,
+                "creditLimit": 5000,
+                "fundBills": [
+                  {
+                    "billId": "b-card-1",
+                    "title": "Insurance",
+                    "date": "2026-12-10",
+                    "amount": 300,
+                    "recurringGroupId": "rg-ins",
+                    "goalId": "goal-sf-1",
+                    "goalName": "Car Insurance Fund",
+                    "saved": 300,
+                    "use": 300
+                  }
+                ],
+                "statement": {
+                  "statementBalance": 800,
+                  "dueDate": "2026-12-21",
+                  "scheduledPayment": {
+                    "id": "tx-sched-1",
+                    "amount": 1200,
+                    "date": "2026-12-21"
+                  }
+                }
+              }
+            ]
+        """.trimIndent()
+        val parsedCardDtos = wireJson.decodeFromString<List<CreditCardDto>>(cardsJson)
+
+        // 4. Sample PUT /api/expenses/{id} reply with sinkingFund paidFromFund + rolledOver
+        val markPaidReply = wireJson.parseToJsonElement(
+            """
+            {
+              "sinkingFund": {
+                "paidFromFund": {"goalId": "goal-sf-1", "goalName": "Car Insurance Fund", "amount": 500, "shortfall": 1000},
+                "rolledOver": [{"goalId": "goal-sf-1", "dueDate": "2027-02-01", "targetAmount": 1500}]
+              }
+            }
+            """.trimIndent()
+        )
+
+        // 5. Sample POST /api/credit-cards/{id}/pay reply with cardFunds
+        val payCardReply = wireJson.parseToJsonElement(
+            """
+            {
+              "cardFunds": [
+                {"goalId": "goal-sf-1", "goalName": "Car Insurance Fund", "amount": 300},
+                {"goalId": "goal-sf-2", "goalName": "Unused", "amount": 0}
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val api = object : StubApiService() {
+            override suspend fun getSavingsGoals(): List<SavingsGoalDto> = parsedGoalDtos
+            override suspend fun getOneOffBills(): List<OneOffBillDto> = parsedOneOffDtos
+            override suspend fun getCreditCards(): List<CreditCardDto> = parsedCardDtos
+            override suspend fun getSubscriptions(): JsonElement = wireJson.parseToJsonElement(
+                """
+                {
+                  "subscriptions": [
+                    {"id": "sub-1", "recurringGroupId": "rg-ins", "name": "Car Insurance", "cadence": "monthly", "latestAmount": 1500},
+                    {"id": "sub-no-rg", "recurringGroupId": null, "name": "No Group", "cadence": "monthly", "latestAmount": 25}
+                  ]
+                }
+                """.trimIndent()
+            )
+            override suspend fun updateExpense(
+                id: String,
+                request: UpdateExpenseRequest,
+                dryRun: Int?
+            ): JsonElement {
+                updatedExpenses.add(id to request)
+                return markPaidReply
+            }
+            override suspend fun payCreditCard(id: String, request: PayCreditCardRequest): JsonElement {
+                payCardRequests.add(id to request)
+                return payCardReply
+            }
+        }
+
+        val sync = newSync(api)
+        val snap = sync.fetchFullSnapshot(FinTrackSnapshot()).getOrThrow()
+
+        // Verify Part 1: SavingsGoal + sinkingFund + effectiveTargetAmount fallback
+        val goal = snap.savingsGoals.single()
+        assertEquals("rg-ins", goal.linkedRecurringGroupId)
+        assertEquals(0.0, goal.targetAmount, 0.001)
+        assertEquals(1500.0, goal.effectiveTargetAmount, 0.001)
+        val sf = goal.sinkingFund!!
+        assertEquals("Car Insurance", sf.linkedBill?.title)
+        assertEquals(1500.0, sf.targetAmount, 0.001)
+        assertEquals(1000.0, sf.remaining, 0.001)
+        assertEquals(1000.0, sf.monthly, 0.001)
+        assertEquals(500.0, sf.saved, 0.001)
+        assertFalse(sf.ready)
+        assertFalse(sf.overdue)
+        assertFalse(sf.done)
+        assertEquals(400.0, sf.monthlyTransfer!!.amount, 0.001)
+        assertEquals("2027-01-18", sf.monthlyTransfer!!.until)
+        assertEquals(2, sf.monthlyTransfer!!.count)
+
+        // Verify Part 2: monthly-transfer endpoint
+        sync.setupGoalMonthlyTransfer("goal-sf-1").getOrThrow()
+        assertEquals(listOf("goal-sf-1"), api.monthlyTransferGoalIds)
+
+        // Verify Part 3: linkable bills (only subscriptions with recurringGroupId + one-off bills)
+        val (repeating, oneOff) = sync.fetchLinkableBills().getOrThrow()
+        assertEquals(1, repeating.size)
+        assertEquals("rg-ins", repeating.first().recurringGroupId)
+        assertTrue(repeating.first().displayLabel.contains("Car Insurance"))
+        assertTrue(repeating.first().displayLabel.contains("monthly"))
+        assertEquals(2, oneOff.size)
+        assertEquals("bill-1", oneOff[0].oneOffBillId)
+        assertNull(oneOff[0].recurringGroupId)
+        assertEquals("rg-flight", oneOff[1].recurringGroupId)
+        assertNull(oneOff[1].oneOffBillId)
+
+        // Verify Part 3: explicit null on unlink and cleared target_amount on edit
+        sync.upsertSavingsGoal(
+            goal = goal,
+            isNew = false,
+            targetAmountOverride = null,
+            linkedRecurringGroupId = null,
+            linkedBillId = null,
+            clearTargetAmount = true,
+            clearLinkedRecurringGroupId = true
+        ).getOrThrow()
+        val editGoalJson = wireJson.parseToJsonElement(
+            wireJson.encodeToString(api.updatedGoals.last().second)
+        ).jsonObject
+        assertEquals(JsonNull, editGoalJson["target_amount"])
+        assertEquals(JsonNull, editGoalJson["linkedRecurringGroupId"])
+
+        // Verify Part 4: markTransactionPaid with payFromGoalId + reply parsing
+        val billTx = Transaction(
+            id = "bill-tx-1",
+            name = "Car Insurance",
+            amount = 1500.0,
+            type = TransactionType.EXPENSE,
+            category = "Bills",
+            date = "2027-01-01",
+            isPaid = false,
+            recurringGroupId = "rg-ins"
+        )
+        val paidRes = sync.markTransactionPaid(billTx, payFromGoalId = "goal-sf-1").getOrThrow()
+        assertEquals("goal-sf-1", api.updatedExpenses.last().second.payFromGoalId)
+        assertEquals(500.0, paidRes.paidFromFund!!.amount, 0.001)
+        assertEquals(1000.0, paidRes.paidFromFund!!.shortfall, 0.001)
+        assertEquals("2027-02-01", paidRes.rolledOver.first().dueDate)
+        val msg = paidRes.formatSnackbarMessage()
+        assertTrue(msg.contains("Paid $500.00 from Car Insurance Fund and $1,000.00 from Checking."))
+        assertTrue(msg.contains("The fund now saves for"))
+
+        // Verify zero-shortfall message format
+        val fullFundMsg = MarkPaidSinkingFundResult(
+            paidFromFund = PaidFromFundInfo("g1", "Insurance", 1500.0, 0.0)
+        ).formatSnackbarMessage()
+        assertEquals("Paid $1,500.00 from Insurance.", fullFundMsg)
+
+        // Verify Part 5 & 6: CreditCard fundBills + statement + payCreditCard + scheduled payment
+        val card = snap.creditCards.single()
+        assertEquals(1, card.fundBills.size)
+        assertEquals("b-card-1", card.fundBills.first().billId)
+        assertEquals(300.0, card.fundBills.first().use, 0.001)
+        assertEquals(800.0, card.statement!!.statementBalance, 0.001)
+        assertEquals("tx-sched-1", card.statement!!.scheduledPayment!!.id)
+        assertEquals(1200.0, card.statement!!.scheduledPayment!!.amount, 0.001)
+
+        val payCardRes = sync.payCreditCard(
+            cardId = "card-1",
+            amount = 800.0,
+            fundBills = listOf(PayCardFundBillSelection("b-card-1", useFund = true))
+        ).getOrThrow()
+        assertTrue(payCardRes.hasFundMoves)
+        assertEquals(300.0, payCardRes.totalMoved, 0.001)
+        assertEquals(1, api.payCardRequests.last().second.fundBills!!.size)
+
+        // When fundBills is empty/null, omit fundBills from JSON
+        sync.payCreditCard(cardId = "card-1", amount = 100.0, fundBills = emptyList()).getOrThrow()
+        val payNoFundsJson = wireJson.parseToJsonElement(
+            wireJson.encodeToString(api.payCardRequests.last().second)
+        ).jsonObject
+        assertFalse(payNoFundsJson.containsKey("fundBills"))
+
+        // Verify Part 6: scheduled payment action payload
+        sync.adjustScheduledCardPayment("card-1", "tx-sched-1", "statement").getOrThrow()
+        assertEquals("tx-sched-1", api.scheduledCardPaymentRequests.last().second.transactionId)
+        assertEquals("statement", api.scheduledCardPaymentRequests.last().second.pay)
+    }
+
+    @Test
+    fun paySettings_decodesObjectIncomeNamesAndPreservesExpectedPay() {
+        val wireJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+        }
+        val rawReply = """
+            {
+              "paySeries": {"title": "paycheque", "label": "Paycheque", "cadence": "bi-weekly", "planningAmount": 2100},
+              "payTitle": null,
+              "incomeNames": [{"title": "paycheque", "label": "Paycheque", "count": 4, "lastDate": "2026-12-05", "cadence": "bi-weekly"}],
+              "expectedPay": {"nextDate": "2026-12-24", "cadence": "bi-weekly", "amount": 2100},
+              "expectedPayActive": false
+            }
+        """.trimIndent()
+
+        val dto = wireJson.decodeFromString<PaySettingsDto>(rawReply)
+        assertEquals(2100.0, dto.expectedPay!!.amount!!, 0.001)
+        assertEquals("2026-12-24", dto.expectedPay.nextDate)
+        assertEquals("bi-weekly", dto.expectedPay.cadence)
+
+        val info = FinTrackParityParsers.extractPaySettingsInfo(dto)
+        assertNull(info.payTitle)
+        assertEquals(listOf("paycheque" to "Paycheque"), info.incomeNames)
+    }
+
+    @Test
+    fun suggestRuleMatch_matchesWebsiteRulesExactly() {
+        assertEquals("tim hortons", FinTrackParityParsers.suggestRuleMatch("TIM HORTONS #0001"))
+        assertEquals("shell", FinTrackParityParsers.suggestRuleMatch("SHELL C12345"))
+        assertEquals("amzn mktp", FinTrackParityParsers.suggestRuleMatch("AMZN MKTP CA*2X4"))
+        assertEquals("pos purchase", FinTrackParityParsers.suggestRuleMatch("POS PURCHASE 1234"))
+        assertEquals("tim's coffee", FinTrackParityParsers.suggestRuleMatch("TIM'S COFFEE"))
     }
 }

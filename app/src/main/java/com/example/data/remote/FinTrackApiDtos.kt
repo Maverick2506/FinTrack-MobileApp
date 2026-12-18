@@ -211,6 +211,7 @@ data class UpdateExpenseRequest(
     val recurrence: String? = null,
     val notes: String? = null,
     val tags: List<String>? = null,
+    val payFromGoalId: String? = null,
     @Transient val clearTargetAccount: Boolean = false,
     @Transient val clearCreditCard: Boolean = false
 )
@@ -253,6 +254,7 @@ object UpdateExpenseRequestSerializer : KSerializer<UpdateExpenseRequest> {
         value.tags?.let { tags ->
             map["tags"] = JsonArray(tags.map { JsonPrimitive(it) })
         }
+        value.payFromGoalId?.let { map["payFromGoalId"] = JsonPrimitive(it) }
         jsonEncoder.encodeJsonElement(JsonObject(map))
     }
 
@@ -274,7 +276,8 @@ object UpdateExpenseRequestSerializer : KSerializer<UpdateExpenseRequest> {
             baseAmount = obj["baseAmount"]?.jsonPrimitive?.doubleOrNull,
             recurrence = obj["recurrence"]?.jsonPrimitive?.contentOrNull,
             notes = obj["notes"]?.jsonPrimitive?.contentOrNull,
-            tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull },
+            payFromGoalId = obj["payFromGoalId"]?.jsonPrimitive?.contentOrNull
         )
     }
 }
@@ -298,6 +301,38 @@ data class RestoreExpensesRequest(
 // --- Credit Cards ---
 
 @Serializable
+data class CreditCardFundBillDto(
+    val billId: String? = null,
+    val title: String? = null,
+    val date: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    val recurringGroupId: String? = null,
+    val goalId: String? = null,
+    val goalName: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val saved: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val use: Double? = null
+)
+
+@Serializable
+data class CardScheduledPaymentDto(
+    val id: String? = null,
+    val transactionId: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    val date: String? = null,
+    val dueDate: String? = null,
+    @SerialName("due_date") val dueDateSnake: String? = null,
+    val name: String? = null,
+    val title: String? = null
+)
+
+@Serializable
+data class CreditCardStatementDto(
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val statementBalance: Double? = null,
+    val dueDate: String? = null,
+    val scheduledPayment: CardScheduledPaymentDto? = null
+)
+
+@Serializable
 data class CreditCardDto(
     val id: String,
     val name: String,
@@ -306,7 +341,9 @@ data class CreditCardDto(
     @Serializable(with = FlexibleDoubleSerializer::class) val creditLimit: Double = 0.0,
     val dueDate: String? = null,
     val statementDay: Int? = null,
-    @Serializable(with = NullableFlexibleDoubleSerializer::class) val interestRate: Double? = null
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val interestRate: Double? = null,
+    val fundBills: List<CreditCardFundBillDto>? = null,
+    val statement: CreditCardStatementDto? = null
 )
 
 @Serializable
@@ -330,6 +367,24 @@ data class UpdateCreditCardRequest(
 @Serializable
 data class PaymentAmountRequest(
     val amount: Double
+)
+
+@Serializable
+data class PayCardFundBillSelection(
+    val billId: String,
+    val useFund: Boolean
+)
+
+@Serializable
+data class PayCreditCardRequest(
+    val amount: Double,
+    val fundBills: List<PayCardFundBillSelection>? = null
+)
+
+@Serializable
+data class ScheduledCardPaymentRequest(
+    val transactionId: String,
+    val pay: String
 )
 
 @Serializable
@@ -423,11 +478,59 @@ object UpdateDebtRequestSerializer : KSerializer<UpdateDebtRequest> {
 // --- Savings Goals ---
 
 @Serializable
+data class SinkingFundLinkedBillDto(
+    val recurringGroupId: String? = null,
+    val title: String? = null,
+    val ended: Boolean? = null,
+    val oneOff: Boolean? = null,
+    val recurrence: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    val nextDate: String? = null,
+    val fromChecking: Boolean? = null,
+    val cardId: String? = null
+)
+
+@Serializable
+data class SinkingFundMonthlyTransferDto(
+    val recurringGroupId: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    val dates: List<String>? = null,
+    val until: String? = null,
+    val count: Int? = null
+)
+
+@Serializable
+data class SinkingFundDto(
+    val linkedBill: SinkingFundLinkedBillDto? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val targetAmount: Double? = null,
+    val dueDate: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val remaining: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val monthly: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val saved: Double? = null,
+    val ready: Boolean? = null,
+    val overdue: Boolean? = null,
+    val done: Boolean? = null,
+    val paidOn: String? = null,
+    val billInForecast: Boolean? = null,
+    val monthlyTransfer: SinkingFundMonthlyTransferDto? = null
+)
+
+@Serializable
+data class OneOffBillDto(
+    val id: String? = null,
+    val title: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val amount: Double? = null,
+    val date: String? = null,
+    val recurringGroupId: String? = null
+)
+
+@Serializable
 data class SavingsGoalDto(
     val id: String,
     val name: String,
     @SerialName("current_amount") @Serializable(with = FlexibleDoubleSerializer::class) val currentAmount: Double = 0.0,
     @SerialName("goal_amount") @Serializable(with = FlexibleDoubleSerializer::class) val goalAmount: Double = 0.0,
+    @SerialName("target_amount") @Serializable(with = NullableFlexibleDoubleSerializer::class) val targetAmountSnake: Double? = null,
     @Serializable(with = FlexibleDoubleSerializer::class) val initialBalance: Double = 0.0,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val targetAmount: Double? = null,
     @SerialName("target_date") val targetDate: String? = null,
@@ -435,21 +538,25 @@ data class SavingsGoalDto(
     val registeredType: String? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val contributionRoom: Double? = null,
     val roomYear: Int? = null,
-    @Serializable(with = FlexibleDoubleSerializer::class) val contributedLast90Days: Double = 0.0
+    @Serializable(with = FlexibleDoubleSerializer::class) val contributedLast90Days: Double = 0.0,
+    val linkedRecurringGroupId: String? = null,
+    val sinkingFund: SinkingFundDto? = null
 )
 
 @Serializable
 data class CreateSavingsGoalRequest(
     val name: String,
-    @SerialName("target_amount") val targetAmount: Double,
+    @SerialName("target_amount") val targetAmount: Double? = null,
     @SerialName("current_amount") val currentAmount: Double,
     @SerialName("target_date") val targetDate: String? = null,
     val registeredType: String? = null,
     val contributionRoom: Double? = null,
-    val roomYear: Int? = null
+    val roomYear: Int? = null,
+    val linkedRecurringGroupId: String? = null,
+    val linkedBillId: String? = null
 )
 
-@Serializable
+@Serializable(with = UpdateSavingsGoalRequestSerializer::class)
 data class UpdateSavingsGoalRequest(
     val name: String? = null,
     @SerialName("target_amount") val targetAmount: Double? = null,
@@ -457,8 +564,58 @@ data class UpdateSavingsGoalRequest(
     @SerialName("target_date") val targetDate: String? = null,
     val registeredType: String? = null,
     val contributionRoom: Double? = null,
-    val roomYear: Int? = null
+    val roomYear: Int? = null,
+    val linkedRecurringGroupId: String? = null,
+    val linkedBillId: String? = null,
+    @Transient val clearTargetAmount: Boolean = false,
+    @Transient val clearLinkedRecurringGroupId: Boolean = false
 )
+
+object UpdateSavingsGoalRequestSerializer : KSerializer<UpdateSavingsGoalRequest> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("UpdateSavingsGoalRequest")
+
+    override fun serialize(encoder: Encoder, value: UpdateSavingsGoalRequest) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: error("UpdateSavingsGoalRequestSerializer only supports JSON")
+        val map = LinkedHashMap<String, JsonElement>()
+        value.name?.let { map["name"] = JsonPrimitive(it) }
+        if (value.targetAmount != null) {
+            map["target_amount"] = JsonPrimitive(value.targetAmount)
+        } else if (value.clearTargetAmount) {
+            map["target_amount"] = JsonNull
+        }
+        value.currentAmount?.let { map["current_amount"] = JsonPrimitive(it) }
+        value.targetDate?.let { map["target_date"] = JsonPrimitive(it) }
+        value.registeredType?.let { map["registeredType"] = JsonPrimitive(it) }
+        value.contributionRoom?.let { map["contributionRoom"] = JsonPrimitive(it) }
+        value.roomYear?.let { map["roomYear"] = JsonPrimitive(it) }
+        if (value.linkedRecurringGroupId != null) {
+            map["linkedRecurringGroupId"] = JsonPrimitive(value.linkedRecurringGroupId)
+        } else if (value.clearLinkedRecurringGroupId) {
+            map["linkedRecurringGroupId"] = JsonNull
+        }
+        value.linkedBillId?.let { map["linkedBillId"] = JsonPrimitive(it) }
+        jsonEncoder.encodeJsonElement(JsonObject(map))
+    }
+
+    override fun deserialize(decoder: Decoder): UpdateSavingsGoalRequest {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: error("UpdateSavingsGoalRequestSerializer only supports JSON")
+        val obj = jsonDecoder.decodeJsonElement().jsonObject
+        return UpdateSavingsGoalRequest(
+            name = obj["name"]?.jsonPrimitive?.contentOrNull,
+            targetAmount = obj["target_amount"]?.jsonPrimitive?.doubleOrNull,
+            currentAmount = obj["current_amount"]?.jsonPrimitive?.doubleOrNull,
+            targetDate = obj["target_date"]?.jsonPrimitive?.contentOrNull,
+            registeredType = obj["registeredType"]?.jsonPrimitive?.contentOrNull,
+            contributionRoom = obj["contributionRoom"]?.jsonPrimitive?.doubleOrNull,
+            roomYear = obj["roomYear"]?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
+            linkedRecurringGroupId = obj["linkedRecurringGroupId"]?.jsonPrimitive?.contentOrNull,
+            linkedBillId = obj["linkedBillId"]?.jsonPrimitive?.contentOrNull
+        )
+    }
+}
 
 // --- Rules, Budgets, Settings ---
 
@@ -510,9 +667,9 @@ data class PaySettingsDto(
     val payTitle: String? = null,
     val title: String? = null,
     val selectedTitle: String? = null,
-    val incomeNames: List<String>? = null,
-    val incomeTitles: List<String>? = null,
-    val titles: List<String>? = null,
+    val incomeNames: List<JsonElement>? = null,
+    val incomeTitles: List<JsonElement>? = null,
+    val titles: List<JsonElement>? = null,
     val incomes: List<JsonElement>? = null,
     val candidates: List<JsonElement>? = null,
     val options: List<JsonElement>? = null

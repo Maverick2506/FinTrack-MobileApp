@@ -5,6 +5,7 @@ import com.example.data.model.Transaction
 import com.example.data.remote.AdvisorMessage
 import com.example.data.remote.AiUsageStatus
 import com.example.data.remote.FinancialAdviceCardData
+import com.example.data.remote.LinkableBillOption
 import com.example.data.remote.MonthCloseReportData
 import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.CashForecast
@@ -58,10 +59,13 @@ data class ServerParityState(
     val forecastEstimateIncome: Boolean = true,
     val aiUsage: AiUsageStatus? = null,
     val payTitle: String? = null,
-    val payIncomeNames: List<String> = emptyList(),
+    val payIncomeNames: List<Pair<String, String>> = emptyList(),
     val payeeSuggestions: List<String> = emptyList(),
     val reviewTransactions: List<Transaction>? = null,
-    val isLoadingReview: Boolean = false
+    val isLoadingReview: Boolean = false,
+    val linkableRecurringBills: List<LinkableBillOption> = emptyList(),
+    val linkableOneOffBills: List<LinkableBillOption> = emptyList(),
+    val isLoadingLinkableBills: Boolean = false
 )
 
 data class PendingEditSeriesConfirm(
@@ -72,5 +76,12 @@ data class PendingEditSeriesConfirm(
     val clearTargetAccount: Boolean,
     val clearCreditCard: Boolean,
     val successMessage: String
+)
+
+data class PendingPayFromFundConfirm(
+    val transaction: Transaction,
+    val goalId: String,
+    val goalName: String,
+    val goalSaved: Double
 )
 
