@@ -58,7 +58,8 @@ data class Transaction(
     val taxRate: Double? = null,
     val baseAmount: Double? = null,
     val needsReview: Boolean = false,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val clientRef: String? = null
 )
 
 fun Transaction.isAdjustment(): Boolean = category.equals("Adjustment", ignoreCase = true)
@@ -81,7 +82,8 @@ data class CardScheduledPayment(
     val id: String,
     val amount: Double,
     val date: String? = null,
-    val name: String? = null
+    val name: String? = null,
+    val projectedBalance: Double? = null
 )
 
 @Serializable

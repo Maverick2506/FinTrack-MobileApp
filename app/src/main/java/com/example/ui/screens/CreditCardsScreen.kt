@@ -336,16 +336,18 @@ fun CreditCardsScreen(
                                         modifier = Modifier.testTag("card_scheduled_payment_${card.id}")
                                     )
                                     if (isSignedIn) {
+                                        val fullTarget = sp.projectedBalance ?: displayBalance
                                         val canSetStatement = abs(sp.amount - stBal) > 0.01 && stBal > 0.0
-                                        val canSetFull = abs(sp.amount - displayBalance) > 0.01 && displayBalance > 0.0
+                                        val canSetFull = abs(sp.amount - fullTarget) > 0.01 && fullTarget > 0.0
                                         if (canSetStatement || canSetFull) {
-                                            Row(
+                                            FlowRow(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 if (canSetStatement) {
                                                     SecondaryActionButton(
-                                                        text = "Pay statement",
+                                                        text = "Pay statement (${FormatUtils.formatCurrency(stBal)})",
                                                         onClick = {
                                                             viewModel.adjustScheduledCardPayment(
                                                                 cardId = card.id,
@@ -353,14 +355,12 @@ fun CreditCardsScreen(
                                                                 payMode = "statement"
                                                             )
                                                         },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .testTag("card_sched_statement_${card.id}")
+                                                        modifier = Modifier.testTag("card_sched_statement_${card.id}")
                                                     )
                                                 }
                                                 if (canSetFull) {
                                                     SecondaryActionButton(
-                                                        text = "Pay full",
+                                                        text = "Pay full (${FormatUtils.formatCurrency(fullTarget)})",
                                                         onClick = {
                                                             viewModel.adjustScheduledCardPayment(
                                                                 cardId = card.id,
@@ -368,9 +368,7 @@ fun CreditCardsScreen(
                                                                 payMode = "full"
                                                             )
                                                         },
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .testTag("card_sched_full_${card.id}")
+                                                        modifier = Modifier.testTag("card_sched_full_${card.id}")
                                                     )
                                                 }
                                             }

@@ -894,6 +894,7 @@ class FinTrackBackendSyncTest {
                   "scheduledPayment": {
                     "id": "tx-sched-1",
                     "amount": 1200,
+                    "projectedBalance": 1450,
                     "date": "2026-12-21"
                   }
                 }
@@ -1041,6 +1042,7 @@ class FinTrackBackendSyncTest {
         assertEquals(800.0, card.statement!!.statementBalance, 0.001)
         assertEquals("tx-sched-1", card.statement!!.scheduledPayment!!.id)
         assertEquals(1200.0, card.statement!!.scheduledPayment!!.amount, 0.001)
+        assertEquals(1450.0, card.statement!!.scheduledPayment!!.projectedBalance!!, 0.001)
 
         val payCardRes = sync.payCreditCard(
             cardId = "card-1",

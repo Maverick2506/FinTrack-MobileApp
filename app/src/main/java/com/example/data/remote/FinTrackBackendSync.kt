@@ -1076,7 +1076,9 @@ class FinTrackBackendSync internal constructor(
             taxRate = taxRate,
             baseAmount = baseAmount,
             needsReview = needsReview,
-            deletedAt = deletedMillis
+            deletedAt = deletedMillis,
+            clientRef = clientRef?.takeIf { it.isNotBlank() }
+                ?: clientRefSnake?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -1115,7 +1117,8 @@ class FinTrackBackendSync internal constructor(
                         date = p.date?.takeIf { it.isNotBlank() }
                             ?: p.dueDate?.takeIf { it.isNotBlank() }
                             ?: p.dueDateSnake?.takeIf { it.isNotBlank() },
-                        name = p.name?.takeIf { it.isNotBlank() } ?: p.title?.takeIf { it.isNotBlank() }
+                        name = p.name?.takeIf { it.isNotBlank() } ?: p.title?.takeIf { it.isNotBlank() },
+                        projectedBalance = p.projectedBalance
                     )
                 } else null
             }

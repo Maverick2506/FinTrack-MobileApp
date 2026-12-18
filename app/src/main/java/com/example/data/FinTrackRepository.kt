@@ -184,8 +184,14 @@ class FinTrackRepository internal constructor(
             )
             if (preservePendingIds.isNotEmpty()) {
                 val remoteIds = merged.transactions.map { it.id }.toSet()
+                val remoteClientRefs = merged.transactions
+                    .mapNotNull { it.clientRef?.takeIf { ref -> ref.isNotBlank() } }
+                    .toSet()
                 val preserved = current.transactions.filter {
-                    it.id in preservePendingIds && it.id !in remoteIds && it.deletedAt == null
+                    it.id in preservePendingIds &&
+                        it.id !in remoteIds &&
+                        (it.clientRef.isNullOrBlank() || it.clientRef !in remoteClientRefs) &&
+                        it.deletedAt == null
                 }
                 if (preserved.isNotEmpty()) {
                     var balances = merged.toBalanceState()
