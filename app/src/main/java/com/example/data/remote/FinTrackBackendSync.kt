@@ -271,6 +271,7 @@ class FinTrackBackendSync internal constructor(
             taxRate = sendTaxRate,
             baseAmount = sendBaseAmount,
             recurrence = recKey,
+            recurringGroupId = tx.recurringGroupId?.takeIf { it.isNotBlank() },
             notes = cleanNotes,
             tags = cleanTags,
             clientRef = clientRef

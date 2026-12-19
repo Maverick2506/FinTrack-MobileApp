@@ -18,6 +18,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -401,7 +402,10 @@ object FinTrackParityParsers {
 
     // --- Part 4.1: Server Subscriptions ---
 
-    fun parseServerSubscriptions(element: JsonElement): List<Transaction> {
+    fun parseServerSubscriptions(
+        element: JsonElement,
+        today: LocalDate = FormatUtils.torontoToday()
+    ): List<Transaction> {
         val arr: JsonArray = when (element) {
             is JsonArray -> element
             is JsonObject -> element.array("subscriptions", "items", "rows", "data") ?: return emptyList()
@@ -426,10 +430,27 @@ object FinTrackParityParsers {
             val recurrence = Recurrence.fromKey(recRaw).let {
                 if (it == Recurrence.NONE) Recurrence.MONTHLY else it
             }
-            val nextDate = obj.str(
-                "nextDate", "next_date", "nextDueDate", "next_due_date",
-                "dueDate", "due_date", "date", "lastDate", "last_date"
-            ) ?: FormatUtils.torontoToday().toString()
+            val nextDateRaw = obj.str(
+                "nextDate", "next_date", "nextDueDate", "next_due_date", "dueDate", "due_date"
+            )?.take(10)
+            val lastPaidDateRaw = obj.str(
+                "lastPaidDate", "last_paid_date", "lastDate", "last_date"
+            )?.take(10)
+            val hasScheduledCharge = !nextDateRaw.isNullOrBlank()
+            val safeNextTransactionId = if (hasScheduledCharge) {
+                obj.str("nextTransactionId", "next_transaction_id")
+            } else {
+                null
+            }
+            val resolvedDate = if (hasScheduledCharge) {
+                nextDateRaw!!
+            } else {
+                computeRolledForwardRenewalDate(
+                    lastPaidDate = lastPaidDateRaw,
+                    recurrence = recurrence,
+                    today = today
+                ).orEmpty()
+            }
             val accountId = obj.str("accountId", "account_id", "creditCardId", "fromAccountId") ?: "checking"
             val accountName = obj.str("payingAccount", "accountName", "account_name", "account", "fromAccount")
                 ?: "Primary Checking"
@@ -445,6 +466,9 @@ object FinTrackParityParsers {
                 AccountType.CHECKING
             }
             val notes = obj.str("notes") ?: ""
+            val isTaxExclusive = obj.boolVal("isTaxExclusive", "is_tax_exclusive")
+            val taxRate = obj.doubleVal("taxRate", "tax_rate")
+            val baseAmount = obj.doubleVal("baseAmount", "base_amount")?.let { abs(roundCents(it)) }
 
             Transaction(
                 id = rawId,
@@ -452,16 +476,45 @@ object FinTrackParityParsers {
                 amount = abs(roundCents(amount)),
                 type = TransactionType.EXPENSE,
                 category = category,
-                date = nextDate.take(10),
+                date = resolvedDate,
                 accountId = accountId,
                 accountName = accountName,
                 accountType = accountType,
                 isPaid = false,
                 recurrence = recurrence,
                 recurringGroupId = groupId,
-                notes = notes
+                notes = notes,
+                isTaxExclusive = isTaxExclusive,
+                taxRate = taxRate,
+                baseAmount = baseAmount,
+                nextTransactionId = safeNextTransactionId,
+                lastPaidDate = lastPaidDateRaw,
+                hasScheduledCharge = hasScheduledCharge
             )
         }
+    }
+
+    internal fun computeRolledForwardRenewalDate(
+        lastPaidDate: String?,
+        recurrence: Recurrence,
+        today: LocalDate = FormatUtils.torontoToday()
+    ): String? {
+        val base = FormatUtils.parseDateOrNull(lastPaidDate) ?: return null
+        var candidate = advanceByCadence(base, recurrence)
+        var guard = 0
+        while (candidate.isBefore(today) && guard < 500) {
+            candidate = advanceByCadence(candidate, recurrence)
+            guard++
+        }
+        return candidate.toString()
+    }
+
+    private fun advanceByCadence(date: LocalDate, recurrence: Recurrence): LocalDate = when (recurrence) {
+        Recurrence.WEEKLY -> date.plusWeeks(1)
+        Recurrence.BI_WEEKLY -> date.plusWeeks(2)
+        Recurrence.MONTHLY -> date.plusMonths(1)
+        Recurrence.YEARLY -> date.plusYears(1)
+        Recurrence.NONE -> date.plusMonths(1)
     }
 
     // --- Part 4.2: Subscription Suggestions ---

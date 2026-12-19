@@ -12,7 +12,7 @@ android {
         applicationId = "com.aistudio.fintrack.vkmqrx"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
+        versionCode = 17
         versionName = "7.0"
         buildConfigField(
             "String",

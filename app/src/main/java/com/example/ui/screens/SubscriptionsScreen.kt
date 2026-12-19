@@ -71,7 +71,9 @@ import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.Categories
 import com.example.domain.FormatUtils
+import com.example.domain.SubscriptionActionHelper
 import com.example.domain.SubscriptionAnalyticsEngine
+import com.example.domain.SubscriptionEditPlan
 import com.example.ui.components.BillReminderSettingsCard
 import com.example.ui.components.DatePickerField
 import com.example.ui.components.EmptyStateCard
@@ -150,8 +152,9 @@ fun SubscriptionsScreen(
         }
     }
 
-    val subscriptionsSource = if (isSignedIn && uiState.serverSubscriptions != null) {
-        uiState.serverSubscriptions
+    val usingServerSubs = isSignedIn && uiState.serverSubscriptions != null
+    val subscriptionsSource = if (usingServerSubs) {
+        uiState.serverSubscriptions!!
     } else {
         uiState.recurringExpenses
     }
@@ -167,7 +170,7 @@ fun SubscriptionsScreen(
     var activeFilter by remember { mutableStateOf(SubscriptionFilter.ALL) }
     var sortMode by remember { mutableStateOf(SubscriptionSort.NEXT_RENEWAL) }
     var showEditor by remember { mutableStateOf(false) }
-    var editingTx by remember { mutableStateOf<Transaction?>(null) }
+    var editorPlan by remember { mutableStateOf<SubscriptionEditPlan?>(null) }
     var cancelingTx by remember { mutableStateOf<Transaction?>(null) }
 
     val displayedSubs = remember(summary.activeSubscriptions, activeFilter, sortMode) {
@@ -219,7 +222,7 @@ fun SubscriptionsScreen(
                         text = "Add Sub",
                         icon = Icons.Outlined.Add,
                         onClick = {
-                            editingTx = null
+                            editorPlan = null
                             showEditor = true
                         },
                         testTag = "subscriptions_add_button"
@@ -266,7 +269,7 @@ fun SubscriptionsScreen(
                                 description = "Add recurring services, memberships, and bills to monitor monthly totals and get renewal alerts ahead of time.",
                                 actionLabel = "Add First Subscription",
                                 onAction = {
-                                    editingTx = null
+                                    editorPlan = null
                                     showEditor = true
                                 },
                                 testTag = "subscriptions_empty_add"
@@ -325,16 +328,29 @@ fun SubscriptionsScreen(
                                     )
                                 } else {
                                     displayedSubs.forEachIndexed { idx, tracked ->
+                                        val markPaidId = SubscriptionActionHelper.resolveMarkPaidTransactionId(
+                                            subscription = tracked.transaction,
+                                            ledgerTransactions = uiState.snapshot.transactions,
+                                            isServerSubscription = usingServerSubs
+                                        )
+                                        val plan = SubscriptionActionHelper.resolveEditPlan(
+                                            subscription = tracked.transaction,
+                                            ledgerTransactions = uiState.snapshot.transactions,
+                                            isServerSubscription = usingServerSubs
+                                        )
                                         StaggeredEntryContainer(index = (idx + 1).coerceAtMost(5)) {
                                             TrackedSubscriptionCard(
                                                 item = tracked,
+                                                editLabel = if (plan is SubscriptionEditPlan.ScheduleNextCharge) {
+                                                    "Schedule next charge"
+                                                } else null,
                                                 onEdit = {
-                                                    editingTx = tracked.transaction
+                                                    editorPlan = plan
                                                     showEditor = true
                                                 },
-                                                onMarkPaid = if (!tracked.transaction.isPaid) {
-                                                    { viewModel.markTransactionPaid(tracked.transaction.id) }
-                                                } else null,
+                                                onMarkPaid = markPaidId?.let { txId ->
+                                                    { viewModel.markTransactionPaid(txId) }
+                                                },
                                                 onRequestCancel = { cancelingTx = tracked.transaction }
                                             )
                                         }
@@ -363,7 +379,14 @@ fun SubscriptionsScreen(
                             StaggeredEntryContainer(index = 1) {
                                 RenewalTimelineCard(
                                     upcoming = summary.upcoming30Days,
-                                    onMarkPaid = { viewModel.markTransactionPaid(it) }
+                                    onMarkPaid = { viewModel.markTransactionPaid(it) },
+                                    resolveMarkPaidId = { tx ->
+                                        SubscriptionActionHelper.resolveMarkPaidTransactionId(
+                                            subscription = tx,
+                                            ledgerTransactions = uiState.snapshot.transactions,
+                                            isServerSubscription = usingServerSubs
+                                        )
+                                    }
                                 )
                             }
 
@@ -394,26 +417,101 @@ fun SubscriptionsScreen(
     }
 
     if (showEditor) {
+        val activePlan = editorPlan
         SubscriptionEditorDialog(
-            existing = editingTx,
+            plan = activePlan,
             creditCards = uiState.snapshot.creditCards,
             onDismiss = { showEditor = false },
-            onSave = { id, name, amount, category, date, acctId, acctName, acctType, isPaid, recurrence, notes ->
-                viewModel.saveTransaction(
-                    existingId = id,
-                    name = name,
-                    amount = amount,
-                    type = TransactionType.EXPENSE,
-                    category = category,
-                    date = date,
-                    accountId = acctId,
-                    accountName = acctName,
-                    accountType = acctType,
-                    isPaid = isPaid,
-                    recurrence = recurrence,
-                    notes = notes,
-                    tags = listOf("subscription")
-                )
+            onSave = { name, amount, category, date, acctId, acctName, acctType, isPaid, recurrence, notes ->
+                when (activePlan) {
+                    is SubscriptionEditPlan.EditScheduled -> {
+                        val existingTx = activePlan.transaction
+                        if (existingTx.isPaid) return@SubscriptionEditorDialog
+                        val updated = SubscriptionActionHelper.buildEditedTransaction(
+                            existing = existingTx,
+                            name = name,
+                            typedAmount = amount,
+                            category = category,
+                            date = date,
+                            accountId = acctId,
+                            accountName = acctName,
+                            accountType = acctType,
+                            isPaid = isPaid,
+                            recurrence = recurrence,
+                            notes = notes
+                        )
+                        viewModel.saveTransaction(
+                            existingId = updated.id,
+                            name = updated.name,
+                            amount = updated.amount,
+                            type = TransactionType.EXPENSE,
+                            category = updated.category,
+                            date = updated.date,
+                            accountId = updated.accountId,
+                            accountName = updated.accountName,
+                            accountType = updated.accountType,
+                            isPaid = updated.isPaid,
+                            recurrence = updated.recurrence,
+                            notes = updated.notes,
+                            tags = updated.tags,
+                            isTaxExclusive = updated.isTaxExclusive,
+                            taxRate = updated.taxRate,
+                            baseAmount = updated.baseAmount,
+                            updateTax = updated.isTaxExclusive == true
+                        )
+                    }
+                    is SubscriptionEditPlan.ScheduleNextCharge -> {
+                        val scheduled = SubscriptionActionHelper.buildScheduledChargeTransaction(
+                            template = activePlan.template,
+                            name = name,
+                            typedAmount = amount,
+                            category = category,
+                            date = date,
+                            accountId = acctId,
+                            accountName = acctName,
+                            accountType = acctType,
+                            recurrence = recurrence,
+                            notes = notes
+                        )
+                        viewModel.saveTransaction(
+                            existingId = null,
+                            name = scheduled.name,
+                            amount = scheduled.amount,
+                            type = TransactionType.EXPENSE,
+                            category = scheduled.category,
+                            date = scheduled.date,
+                            accountId = scheduled.accountId,
+                            accountName = scheduled.accountName,
+                            accountType = scheduled.accountType,
+                            isPaid = false,
+                            recurrence = scheduled.recurrence,
+                            notes = scheduled.notes,
+                            tags = scheduled.tags,
+                            isTaxExclusive = scheduled.isTaxExclusive,
+                            taxRate = scheduled.taxRate,
+                            baseAmount = scheduled.baseAmount,
+                            updateTax = scheduled.isTaxExclusive == true,
+                            recurringGroupId = scheduled.recurringGroupId
+                        )
+                    }
+                    null -> {
+                        viewModel.saveTransaction(
+                            existingId = null,
+                            name = name,
+                            amount = amount,
+                            type = TransactionType.EXPENSE,
+                            category = category,
+                            date = date,
+                            accountId = acctId,
+                            accountName = acctName,
+                            accountType = acctType,
+                            isPaid = isPaid,
+                            recurrence = recurrence,
+                            notes = notes,
+                            tags = listOf("subscription")
+                        )
+                    }
+                }
             }
         )
     }
@@ -434,7 +532,7 @@ fun SubscriptionsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.cancelSubscription(tx.id)
+                        viewModel.cancelSubscription(SubscriptionActionHelper.resolveSeriesCancelId(tx))
                         cancelingTx = null
                     },
                     modifier = Modifier.testTag("confirm_cancel_subscription_button")
@@ -513,11 +611,10 @@ private fun SubscriptionsTabSwitcher(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubscriptionEditorDialog(
-    existing: Transaction?,
+    plan: SubscriptionEditPlan?,
     creditCards: List<CreditCard>,
     onDismiss: () -> Unit,
     onSave: (
-        id: String?,
         name: String,
         amount: Double,
         category: String,
@@ -530,26 +627,48 @@ private fun SubscriptionEditorDialog(
         notes: String
     ) -> Unit
 ) {
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var amountText by remember { mutableStateOf(existing?.amount?.let { "%.2f".format(it) } ?: "") }
-    var category by remember { mutableStateOf(existing?.category ?: "Subscription") }
-    var recurrence by remember {
+    val existing: Transaction? = when (plan) {
+        is SubscriptionEditPlan.EditScheduled -> plan.transaction
+        is SubscriptionEditPlan.ScheduleNextCharge -> plan.template
+        null -> null
+    }
+    val isSchedulingNext = plan is SubscriptionEditPlan.ScheduleNextCharge
+    val isTaxExclusive = existing?.isTaxExclusive == true
+    val initialAmount = plan?.let { SubscriptionActionHelper.editorInitialAmount(it) }
+
+    var name by remember(plan) { mutableStateOf(existing?.name ?: "") }
+    var amountText by remember(plan) { mutableStateOf(initialAmount?.let { "%.2f".format(it) } ?: "") }
+    var category by remember(plan) { mutableStateOf(existing?.category ?: "Subscription") }
+    var recurrence by remember(plan) {
         mutableStateOf(
             existing?.recurrence?.takeIf { it != Recurrence.NONE } ?: Recurrence.MONTHLY
         )
     }
-    var dateText by remember { mutableStateOf(existing?.date ?: FormatUtils.torontoTodayStr()) }
-    var accountId by remember { mutableStateOf(existing?.accountId ?: "checking") }
-    var accountName by remember { mutableStateOf(existing?.accountName ?: "Primary Checking") }
-    var accountType by remember { mutableStateOf(existing?.accountType ?: AccountType.CHECKING) }
-    var isPaid by remember { mutableStateOf(existing?.isPaid ?: false) }
-    var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var dateText by remember(plan) {
+        mutableStateOf(
+            when {
+                isSchedulingNext -> existing?.date.orEmpty()
+                existing != null -> existing.date
+                else -> FormatUtils.torontoTodayStr()
+            }
+        )
+    }
+    var accountId by remember(plan) { mutableStateOf(existing?.accountId ?: "checking") }
+    var accountName by remember(plan) { mutableStateOf(existing?.accountName ?: "Primary Checking") }
+    var accountType by remember(plan) { mutableStateOf(existing?.accountType ?: AccountType.CHECKING) }
+    var isPaid by remember(plan) { mutableStateOf(if (isSchedulingNext) false else (existing?.isPaid ?: false)) }
+    var notes by remember(plan) { mutableStateOf(existing?.notes ?: "") }
 
     val amountVal = amountText.toDoubleOrNull()
     val validDate = runCatching { java.time.LocalDate.parse(dateText.trim()) }.isSuccess
     val canSave = name.isNotBlank() && amountVal != null && amountVal > 0.0 && validDate
 
-    val monthlyNorm = (amountVal ?: 0.0) * recurrence.monthlyMultiplier
+    val previewAmount = if (isTaxExclusive && (existing?.taxRate ?: 0.0) > 0.0) {
+        (amountVal ?: 0.0) * (1.0 + (existing?.taxRate ?: 0.0) / 100.0)
+    } else {
+        amountVal ?: 0.0
+    }
+    val monthlyNorm = previewAmount * recurrence.monthlyMultiplier
     val annualNorm = monthlyNorm * 12.0
 
     AlertDialog(
@@ -558,7 +677,11 @@ private fun SubscriptionEditorDialog(
         titleContentColor = Zinc100,
         title = {
             Text(
-                text = if (existing == null) "Add Subscription" else "Edit Subscription",
+                text = when (plan) {
+                    is SubscriptionEditPlan.ScheduleNextCharge -> "Schedule Next Charge"
+                    is SubscriptionEditPlan.EditScheduled -> "Edit Subscription"
+                    null -> "Add Subscription"
+                },
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -569,7 +692,7 @@ private fun SubscriptionEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (existing == null) {
+                if (plan == null) {
                     Text("Quick Templates", style = MaterialTheme.typography.labelSmall, color = Zinc400)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -600,20 +723,38 @@ private fun SubscriptionEditorDialog(
                         .testTag("sub_editor_name_input")
                 )
 
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { next ->
-                        if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                            amountText = next
-                        }
-                    },
-                    label = { Text("Price ($)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sub_editor_amount_input")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { next ->
+                            if (next.isEmpty() || next.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                amountText = next
+                            }
+                        },
+                        label = { Text("Price ($)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sub_editor_amount_input")
+                    )
+                    if (isTaxExclusive) {
+                        Text(
+                            text = "+ tax",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Amber300,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AmberSurface)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("sub_editor_plus_tax_label")
+                        )
+                    }
+                }
 
                 DatePickerField(
                     value = dateText,
@@ -705,30 +846,32 @@ private fun SubscriptionEditorDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Already paid this cycle", style = MaterialTheme.typography.bodyMedium, color = Zinc100)
-                        Text(
-                            text = "Projects the next renewal automatically from this date.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Zinc500
+                if (!isSchedulingNext) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Already paid this cycle", style = MaterialTheme.typography.bodyMedium, color = Zinc100)
+                            Text(
+                                text = "Projects the next renewal automatically from this date.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc500
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = isPaid,
+                            onCheckedChange = { isPaid = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Zinc950,
+                                checkedTrackColor = Emerald400,
+                                uncheckedThumbColor = Zinc400,
+                                uncheckedTrackColor = Zinc800
+                            )
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = isPaid,
-                        onCheckedChange = { isPaid = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Zinc950,
-                            checkedTrackColor = Emerald400,
-                            uncheckedThumbColor = Zinc400,
-                            uncheckedTrackColor = Zinc800
-                        )
-                    )
                 }
 
                 OutlinedTextField(
@@ -745,7 +888,6 @@ private fun SubscriptionEditorDialog(
                 enabled = canSave,
                 onClick = {
                     onSave(
-                        existing?.id,
                         name.trim(),
                         amountVal ?: 0.0,
                         category,
@@ -753,7 +895,7 @@ private fun SubscriptionEditorDialog(
                         accountId,
                         accountName,
                         accountType,
-                        isPaid,
+                        if (isSchedulingNext) false else isPaid,
                         recurrence,
                         notes.trim()
                     )
@@ -761,7 +903,10 @@ private fun SubscriptionEditorDialog(
                 },
                 modifier = Modifier.testTag("sub_editor_save_button")
             ) {
-                Text("Save", color = if (canSave) Emerald400 else Zinc400)
+                Text(
+                    text = if (isSchedulingNext) "Schedule" else "Save",
+                    color = if (canSave) Emerald400 else Zinc400
+                )
             }
         },
         dismissButton = {

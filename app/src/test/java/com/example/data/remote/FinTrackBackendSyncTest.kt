@@ -11,6 +11,8 @@ import com.example.data.model.RegisteredAccountType
 import com.example.data.model.SavingsGoal
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.domain.SubscriptionActionHelper
+import com.example.domain.SubscriptionEditPlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -35,6 +37,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
 import java.io.IOException
+import java.time.LocalDate
 
 class FinTrackBackendSyncTest {
 
@@ -1127,5 +1130,434 @@ class FinTrackBackendSyncTest {
             """{"error":"Category is invalid"}"""
         )
         assertEquals("Category is invalid", sync.formatError(withoutDetails))
+    }
+
+    @Test
+    fun subscriptions_yearlyWithNullNextDate_rollsForwardFromLastPaidAndSchedulesNewCharge() = runTest {
+        val today = LocalDate.of(2026, 12, 18)
+        val rawJson = Json.parseToJsonElement(
+            """
+            {
+              "subscriptions": [
+                {
+                  "id": "rg-prime",
+                  "recurringGroupId": "rg-prime",
+                  "name": "Amazon Prime",
+                  "category": "Subscription",
+                  "cadence": "yearly",
+                  "latestAmount": 99.0,
+                  "nextDate": null,
+                  "lastPaidDate": "2024-06-10",
+                  "nextTransactionId": "tx-paid-2024",
+                  "payingAccount": "Visa",
+                  "isCreditCard": true,
+                  "accountId": "card-visa"
+                },
+                {
+                  "id": "rg-nodate",
+                  "recurringGroupId": "rg-nodate",
+                  "name": "Mystery Plan",
+                  "category": "Subscription",
+                  "cadence": "yearly",
+                  "latestAmount": 50.0,
+                  "nextDate": null,
+                  "lastPaidDate": null,
+                  "nextTransactionId": "tx-paid-unknown"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val subs = FinTrackParityParsers.parseServerSubscriptions(rawJson, today = today)
+        assertEquals(2, subs.size)
+
+        val prime = subs[0]
+        assertEquals("rg-prime", prime.id)
+        assertEquals("rg-prime", prime.recurringGroupId)
+        assertFalse(prime.hasScheduledCharge)
+        assertNull(prime.nextTransactionId)
+        assertEquals("2024-06-10", prime.lastPaidDate)
+        assertEquals("2027-06-10", prime.date)
+        assertEquals("card-visa", prime.accountId)
+        assertEquals(AccountType.CREDIT_CARD, prime.accountType)
+        assertEquals(Recurrence.YEARLY, prime.recurrence)
+
+        // Never falls back to today's date when both nextDate and lastPaidDate are null
+        val noDate = subs[1]
+        assertFalse(noDate.hasScheduledCharge)
+        assertNull(noDate.nextTransactionId)
+        assertEquals("", noDate.date)
+
+        val paidLedgerTx = Transaction(
+            id = "tx-paid-2024",
+            name = "Amazon Prime",
+            amount = 99.0,
+            type = TransactionType.EXPENSE,
+            category = "Subscription",
+            date = "2024-06-10",
+            accountId = "card-visa",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = true,
+            recurrence = Recurrence.YEARLY,
+            recurringGroupId = "rg-prime"
+        )
+
+        assertNull(
+            SubscriptionActionHelper.resolveMarkPaidTransactionId(
+                subscription = prime,
+                ledgerTransactions = listOf(paidLedgerTx),
+                isServerSubscription = true
+            )
+        )
+
+        val editPlan = SubscriptionActionHelper.resolveEditPlan(
+            subscription = prime,
+            ledgerTransactions = listOf(paidLedgerTx),
+            isServerSubscription = true,
+            today = today
+        )
+        assertTrue(editPlan is SubscriptionEditPlan.ScheduleNextCharge)
+        val tpl = (editPlan as SubscriptionEditPlan.ScheduleNextCharge).template
+        assertEquals("rg-prime", tpl.recurringGroupId)
+        assertEquals("2027-06-10", tpl.date)
+        assertEquals("card-visa", tpl.accountId)
+        assertEquals(AccountType.CREDIT_CARD, tpl.accountType)
+        assertEquals(Recurrence.YEARLY, tpl.recurrence)
+        assertFalse(tpl.isPaid)
+
+        // Saving creates a NEW unpaid expense with recurringGroupId, card, and recurrence
+        val api = StubApiService()
+        val sync = newSync(api)
+        val newScheduledCharge = Transaction(
+            id = "local-new-1",
+            name = tpl.name,
+            amount = tpl.amount,
+            type = TransactionType.EXPENSE,
+            category = tpl.category,
+            date = tpl.date,
+            accountId = tpl.accountId,
+            accountName = tpl.accountName,
+            accountType = tpl.accountType,
+            isPaid = false,
+            recurrence = tpl.recurrence,
+            recurringGroupId = tpl.recurringGroupId,
+            notes = tpl.notes,
+            tags = tpl.tags
+        )
+        sync.upsertTransaction(newScheduledCharge, isNew = true).getOrThrow()
+
+        assertEquals(1, api.createdExpenses.size)
+        assertTrue(api.updatedExpenses.isEmpty())
+        val created = api.createdExpenses.single()
+        assertEquals("rg-prime", created.recurringGroupId)
+        assertEquals("card-visa", created.creditCardId)
+        assertEquals("yearly", created.recurrence)
+        assertEquals("2027-06-10", created.dueDate)
+        assertFalse(created.isPaid)
+
+        // Stop Subscription still uses series id
+        assertEquals("rg-prime", SubscriptionActionHelper.resolveSeriesCancelId(prime))
+    }
+
+    @Test
+    fun subscriptions_monthlyWithNextDateSet_editsAndMarksPaidUsingNextTransactionIdPreservingFields() = runTest {
+        val today = LocalDate.of(2026, 12, 18)
+        val rawJson = Json.parseToJsonElement(
+            """
+            {
+              "subscriptions": [
+                {
+                  "id": "rg-adobe",
+                  "recurringGroupId": "rg-adobe",
+                  "name": "Adobe CC",
+                  "category": "Subscription",
+                  "cadence": "monthly",
+                  "latestAmount": 67.79,
+                  "nextDate": "2027-01-15",
+                  "lastPaidDate": "2026-12-15",
+                  "nextTransactionId": "tx-next-42",
+                  "payingAccount": "Amex Cobalt",
+                  "isCreditCard": true,
+                  "accountId": "card-amex"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val sub = FinTrackParityParsers.parseServerSubscriptions(rawJson, today = today).single()
+        assertTrue(sub.hasScheduledCharge)
+        assertEquals("tx-next-42", sub.nextTransactionId)
+        assertEquals("2027-01-15", sub.date)
+        assertEquals("2026-12-15", sub.lastPaidDate)
+        assertEquals("rg-adobe", sub.recurringGroupId)
+
+        val ledgerUpcomingTx = Transaction(
+            id = "tx-next-42",
+            name = "Adobe CC",
+            amount = 67.79,
+            type = TransactionType.EXPENSE,
+            category = "Subscription",
+            date = "2027-01-15",
+            accountId = "card-amex",
+            accountName = "Amex Cobalt",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-adobe",
+            notes = "Work design suite",
+            tags = listOf("work", "deductible"),
+            isTaxExclusive = true,
+            taxRate = 13.0,
+            baseAmount = 59.99
+        )
+
+        assertEquals(
+            "tx-next-42",
+            SubscriptionActionHelper.resolveMarkPaidTransactionId(
+                subscription = sub,
+                ledgerTransactions = listOf(ledgerUpcomingTx),
+                isServerSubscription = true
+            )
+        )
+
+        val editPlan = SubscriptionActionHelper.resolveEditPlan(
+            subscription = sub,
+            ledgerTransactions = listOf(ledgerUpcomingTx),
+            isServerSubscription = true,
+            today = today
+        )
+        assertTrue(editPlan is SubscriptionEditPlan.EditScheduled)
+        val target = (editPlan as SubscriptionEditPlan.EditScheduled).transaction
+        assertEquals("tx-next-42", target.id)
+        assertEquals("Work design suite", target.notes)
+        assertEquals(listOf("work", "deductible"), target.tags)
+        assertEquals("card-amex", target.accountId)
+        assertEquals(AccountType.CREDIT_CARD, target.accountType)
+        assertEquals(true, target.isTaxExclusive)
+        assertEquals(13.0, target.taxRate!!, 0.001)
+        assertEquals(59.99, target.baseAmount!!, 0.001)
+
+        // Updating uses nextTransactionId (not series id) and keeps notes, tags, card, and tax
+        val api = StubApiService()
+        val sync = newSync(api)
+        val edited = target.copy(date = "2027-01-20")
+        sync.upsertTransaction(edited, isNew = false).getOrThrow()
+
+        assertEquals(1, api.updatedExpenses.size)
+        val (updatedId, req) = api.updatedExpenses.single()
+        assertEquals("tx-next-42", updatedId)
+        assertEquals("2027-01-20", req.dueDate)
+        assertEquals("Work design suite", req.notes)
+        assertEquals(listOf("work", "deductible"), req.tags)
+        assertEquals("card-amex", req.creditCardId)
+        assertEquals(true, req.isTaxExclusive)
+        assertEquals(13.0, req.taxRate!!, 0.001)
+        assertEquals(59.99, req.baseAmount!!, 0.001)
+        assertEquals(59.99, req.amount!!, 0.001)
+
+        // Stop Subscription still uses series id
+        assertEquals("rg-adobe", SubscriptionActionHelper.resolveSeriesCancelId(sub))
+    }
+
+    @Test
+    fun subscriptions_paidTransactionIsNeverUpdatedOrMarkedPaid() = runTest {
+        val today = LocalDate.of(2026, 12, 18)
+        val paidTx = Transaction(
+            id = "tx-paid-99",
+            name = "Domain Renewal",
+            amount = 20.0,
+            type = TransactionType.EXPENSE,
+            category = "Subscription",
+            date = "2026-12-01",
+            accountId = "card-visa",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = true,
+            recurrence = Recurrence.YEARLY,
+            recurringGroupId = "rg-domain"
+        )
+
+        // Case A: nextDate is null and server returns last paid tx id in nextTransactionId
+        val nullNextDateJson = Json.parseToJsonElement(
+            """
+            {
+              "subscriptions": [
+                {
+                  "id": "rg-domain",
+                  "recurringGroupId": "rg-domain",
+                  "name": "Domain Renewal",
+                  "cadence": "yearly",
+                  "latestAmount": 20.0,
+                  "nextDate": null,
+                  "lastPaidDate": "2026-12-01",
+                  "nextTransactionId": "tx-paid-99"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val subNullNext = FinTrackParityParsers.parseServerSubscriptions(nullNextDateJson, today = today).single()
+        assertNull(subNullNext.nextTransactionId)
+        assertNull(
+            SubscriptionActionHelper.resolveMarkPaidTransactionId(subNullNext, listOf(paidTx), isServerSubscription = true)
+        )
+        val planA = SubscriptionActionHelper.resolveEditPlan(subNullNext, listOf(paidTx), isServerSubscription = true, today = today)
+        assertTrue(planA is SubscriptionEditPlan.ScheduleNextCharge)
+
+        // Case B: even if nextDate were unexpectedly non-null while ledger shows nextTransactionId is already paid
+        val staleNextDateSub = subNullNext.copy(
+            date = "2027-12-01",
+            hasScheduledCharge = true,
+            nextTransactionId = "tx-paid-99"
+        )
+        assertNull(
+            SubscriptionActionHelper.resolveMarkPaidTransactionId(staleNextDateSub, listOf(paidTx), isServerSubscription = true)
+        )
+        val planB = SubscriptionActionHelper.resolveEditPlan(staleNextDateSub, listOf(paidTx), isServerSubscription = true, today = today)
+        assertTrue(planB is SubscriptionEditPlan.ScheduleNextCharge)
+        assertFalse(planB is SubscriptionEditPlan.EditScheduled)
+    }
+
+    @Test
+    fun subscriptions_editUnpaidTaxExclusive100To120At13Percent_savesBaseAmount120WithoutDividing() = runTest {
+        val unpaidTaxExcl = Transaction(
+            id = "tx-unpaid-tax-1",
+            name = "Cloud Hosting",
+            amount = 100.0,
+            type = TransactionType.EXPENSE,
+            category = "Subscription",
+            date = "2027-01-15",
+            accountId = "card-visa",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-cloud",
+            notes = "Prod servers",
+            tags = listOf("infra"),
+            isTaxExclusive = true,
+            taxRate = 13.0,
+            baseAmount = 100.0
+        )
+
+        val plan = SubscriptionEditPlan.EditScheduled(unpaidTaxExcl)
+        assertEquals(100.0, SubscriptionActionHelper.editorInitialAmount(plan), 0.001)
+
+        val edited = SubscriptionActionHelper.buildEditedTransaction(
+            existing = unpaidTaxExcl,
+            name = "Cloud Hosting",
+            typedAmount = 120.0,
+            category = "Subscription",
+            date = "2027-01-15",
+            accountId = "card-visa",
+            accountName = "Visa",
+            accountType = AccountType.CREDIT_CARD,
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            notes = "Prod servers"
+        )
+
+        assertEquals(true, edited.isTaxExclusive)
+        assertEquals(13.0, edited.taxRate!!, 0.001)
+        assertEquals(120.0, edited.baseAmount!!, 0.001)
+        assertEquals(120.0, edited.amount, 0.001)
+
+        val api = StubApiService()
+        val sync = newSync(api)
+        sync.upsertTransaction(edited, isNew = false).getOrThrow()
+
+        assertEquals(1, api.updatedExpenses.size)
+        val (updatedId, req) = api.updatedExpenses.single()
+        assertEquals("tx-unpaid-tax-1", updatedId)
+        assertEquals(true, req.isTaxExclusive)
+        assertEquals(13.0, req.taxRate!!, 0.001)
+        assertEquals(120.0, req.baseAmount!!, 0.001)
+        assertEquals(120.0, req.amount!!, 0.001)
+    }
+
+    @Test
+    fun subscriptions_scheduleNextFromPaid113TaxExclusiveBase100_createsBaseAmount100KeepingTaxSettings() = runTest {
+        val today = LocalDate.of(2026, 12, 18)
+        val rawJson = Json.parseToJsonElement(
+            """
+            {
+              "subscriptions": [
+                {
+                  "id": "rg-hosting",
+                  "recurringGroupId": "rg-hosting",
+                  "name": "Annual Hosting",
+                  "category": "Subscription",
+                  "cadence": "yearly",
+                  "latestAmount": 113.0,
+                  "baseAmount": 100.0,
+                  "isTaxExclusive": true,
+                  "taxRate": 13.0,
+                  "nextDate": null,
+                  "lastPaidDate": "2026-01-10",
+                  "nextTransactionId": "tx-paid-113",
+                  "payingAccount": "Visa",
+                  "isCreditCard": true,
+                  "accountId": "card-visa"
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+
+        val sub = FinTrackParityParsers.parseServerSubscriptions(rawJson, today = today).single()
+        assertFalse(sub.hasScheduledCharge)
+        assertNull(sub.nextTransactionId)
+        assertEquals("2027-01-10", sub.date)
+        assertEquals(113.0, sub.amount, 0.001)
+        assertEquals(true, sub.isTaxExclusive)
+        assertEquals(13.0, sub.taxRate!!, 0.001)
+        assertEquals(100.0, sub.baseAmount!!, 0.001)
+
+        val plan = SubscriptionActionHelper.resolveEditPlan(
+            subscription = sub,
+            ledgerTransactions = emptyList(),
+            isServerSubscription = true,
+            today = today
+        )
+        assertTrue(plan is SubscriptionEditPlan.ScheduleNextCharge)
+
+        // Editor must show baseAmount (100.0), not the paid 113.0 total
+        val shownAmount = SubscriptionActionHelper.editorInitialAmount(plan)
+        assertEquals(100.0, shownAmount, 0.001)
+
+        val tpl = (plan as SubscriptionEditPlan.ScheduleNextCharge).template
+        val newCharge = SubscriptionActionHelper.buildScheduledChargeTransaction(
+            template = tpl,
+            name = tpl.name,
+            typedAmount = shownAmount,
+            category = tpl.category,
+            date = tpl.date,
+            accountId = tpl.accountId,
+            accountName = tpl.accountName,
+            accountType = tpl.accountType,
+            recurrence = tpl.recurrence,
+            notes = tpl.notes,
+            newId = "local-new-tax"
+        )
+
+        val api = StubApiService()
+        val sync = newSync(api)
+        sync.upsertTransaction(newCharge, isNew = true).getOrThrow()
+
+        assertEquals(1, api.createdExpenses.size)
+        assertTrue(api.updatedExpenses.isEmpty())
+        val created = api.createdExpenses.single()
+        assertEquals("rg-hosting", created.recurringGroupId)
+        assertEquals("card-visa", created.creditCardId)
+        assertEquals("yearly", created.recurrence)
+        assertEquals("2027-01-10", created.dueDate)
+        assertFalse(created.isPaid)
+        assertEquals(true, created.isTaxExclusive)
+        assertEquals(13.0, created.taxRate!!, 0.001)
+        assertEquals(100.0, created.baseAmount!!, 0.001)
+        assertEquals(100.0, created.amount, 0.001)
     }
 }

@@ -59,7 +59,10 @@ data class Transaction(
     val baseAmount: Double? = null,
     val needsReview: Boolean = false,
     val deletedAt: Long? = null,
-    val clientRef: String? = null
+    val clientRef: String? = null,
+    val nextTransactionId: String? = null,
+    val lastPaidDate: String? = null,
+    val hasScheduledCharge: Boolean = true
 )
 
 fun Transaction.isAdjustment(): Boolean = category.equals("Adjustment", ignoreCase = true)

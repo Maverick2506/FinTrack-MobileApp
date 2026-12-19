@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -32,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Recurrence
+import com.example.data.model.Transaction
 import com.example.domain.Categories
 import com.example.domain.FormatUtils
 import com.example.domain.SubscriptionCategoryCost
@@ -286,7 +289,8 @@ fun TrackedSubscriptionCard(
     item: TrackedSubscription,
     onEdit: () -> Unit,
     onMarkPaid: (() -> Unit)?,
-    onRequestCancel: () -> Unit
+    onRequestCancel: () -> Unit,
+    editLabel: String? = null
 ) {
     val sub = item.transaction
     val (cycleFg, cycleBg) = when (sub.recurrence) {
@@ -385,7 +389,11 @@ fun TrackedSubscriptionCard(
                 ?: FormatUtils.formatShortDate(sub.date)
 
             val (statusCopy, statusFg, statusBg) = when {
-                days == null -> Triple("Next: $dateStr", Zinc400, Zinc800)
+                !sub.hasScheduledCharge && dateStr.isBlank() -> Triple("Not scheduled", Zinc400, Zinc800)
+                !sub.hasScheduledCharge && days == 0 -> Triple("Est. today (not scheduled)", Amber300, AmberSurface)
+                !sub.hasScheduledCharge && days != null -> Triple("Est. $dateStr (in ${days}d)", Zinc400, Zinc950)
+                !sub.hasScheduledCharge -> Triple("Est. $dateStr", Zinc400, Zinc800)
+                days == null -> Triple(if (dateStr.isNotBlank()) "Next: $dateStr" else "No renewal date", Zinc400, Zinc800)
                 days < 0 -> Triple("Overdue ${-days}d · $dateStr", Rose400, RoseSurface)
                 days == 0 -> Triple("Renews today", Amber300, AmberSurface)
                 days == 1 -> Triple("Renews tomorrow · $dateStr", Amber300, AmberSurface)
@@ -450,16 +458,39 @@ fun TrackedSubscriptionCard(
                         )
                     }
                 }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("subscription_edit_${sub.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Edit ${sub.name}",
-                        tint = Zinc400,
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (editLabel != null) {
+                    TextButton(
+                        onClick = onEdit,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("subscription_edit_${sub.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            tint = Sky300,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = editLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Sky300
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("subscription_edit_${sub.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "Edit ${sub.name}",
+                            tint = Zinc400,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onRequestCancel,
@@ -483,7 +514,10 @@ fun TrackedSubscriptionCard(
 @Composable
 fun RenewalTimelineCard(
     upcoming: List<TrackedSubscription>,
-    onMarkPaid: (String) -> Unit
+    onMarkPaid: (String) -> Unit,
+    resolveMarkPaidId: (Transaction) -> String? = { tx ->
+        if (!tx.isPaid && tx.hasScheduledCharge) (tx.nextTransactionId ?: tx.id) else null
+    }
 ) {
     GlassPanel(
         modifier = Modifier.fillMaxWidth(),
@@ -566,8 +600,9 @@ fun RenewalTimelineCard(
                             style = MaterialTheme.typography.titleSmall,
                             color = Zinc100
                         )
-                        if (!tx.isPaid) {
-                            IconButton(onClick = { onMarkPaid(tx.id) }) {
+                        val markPaidId = resolveMarkPaidId(tx)
+                        if (markPaidId != null) {
+                            IconButton(onClick = { onMarkPaid(markPaidId) }) {
                                 Icon(
                                     imageVector = Icons.Outlined.CheckCircle,
                                     contentDescription = "Mark ${tx.name} paid",

@@ -1286,7 +1286,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         isTaxExclusive: Boolean? = null,
         taxRate: Double? = null,
         baseAmount: Double? = null,
-        updateTax: Boolean = false
+        updateTax: Boolean = false,
+        recurringGroupId: String? = null
     ) {
         val isNew = existingId == null
         val existing = existingId?.let { id ->
@@ -1329,6 +1330,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 toAccountName = toAccountName,
                 isPaid = isPaid,
                 recurrence = recurrence,
+                recurringGroupId = recurringGroupId?.takeIf { it.isNotBlank() },
                 notes = notes.trim(),
                 tags = cleanTags,
                 isTaxExclusive = isTaxExclusive,
@@ -1601,7 +1603,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun markTransactionPaid(id: String) {
         val snap = repository.snapshot.value
-        val tx = snap.transactions.firstOrNull { it.id == id }
+        val ledgerTx = snap.transactions.firstOrNull { it.id == id }
+        if (ledgerTx != null && ledgerTx.isPaid) return
+        val serverSubFallback = if (ledgerTx == null && isConnected()) {
+            _serverParityState.value.serverSubscriptions
+                ?.firstOrNull { it.hasScheduledCharge && it.nextTransactionId == id }
+                ?.copy(id = id, isPaid = false)
+        } else null
+        val tx = ledgerTx ?: serverSubFallback
         if (isConnected() &&
             tx != null &&
             !tx.isPaid &&
@@ -1644,12 +1653,16 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun executeMarkTransactionPaid(id: String, payFromGoalId: String?) {
-        val tx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
+        val ledgerTx = repository.snapshot.value.transactions.firstOrNull { it.id == id }
+        if (ledgerTx != null && ledgerTx.isPaid) return
         if (!isConnected()) {
             repository.markTransactionPaid(id)
             notify("Marked as paid")
             return
         }
+        val tx = ledgerTx ?: _serverParityState.value.serverSubscriptions
+            ?.firstOrNull { it.hasScheduledCharge && it.nextTransactionId == id }
+            ?.copy(id = id, isPaid = false)
         if (tx == null) {
             notify("Transaction not found")
             return
@@ -1781,7 +1794,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             it.id == id || it.recurringGroupId == id
         }
         val localTx = uiState.value.recurringExpenses.firstOrNull { it.id == id || it.recurringGroupId == id }
-        val cancelKey = serverSub?.id ?: localTx?.recurringGroupId ?: id
+        val cancelKey = serverSub?.recurringGroupId?.takeIf { it.isNotBlank() }
+            ?: serverSub?.id
+            ?: localTx?.recurringGroupId
+            ?: id
         runMutation(
             successMessage = "Subscription recurrence stopped",
             localAction = { repository.cancelSubscription(localTx?.id ?: id) },

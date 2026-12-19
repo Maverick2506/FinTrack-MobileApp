@@ -209,6 +209,7 @@ data class CreateExpenseRequest(
     val taxRate: Double? = null,
     val baseAmount: Double? = null,
     val recurrence: String = "none",
+    val recurringGroupId: String? = null,
     val notes: String? = null,
     val tags: List<String>? = null,
     val clientRef: String? = null
