@@ -107,6 +107,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavController
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -177,6 +179,57 @@ import kotlinx.serialization.Serializable
 @Serializable data object CalendarRoute
 @Serializable data object MonthReportRoute
 @Serializable data object ReviewRoute
+
+internal fun NavDestination?.isTopLevelTab(): Boolean =
+    this != null && (
+        hasRoute(OverviewRoute::class) ||
+            hasRoute(LedgerRoute::class) ||
+            hasRoute(AnalyticsRoute::class) ||
+            hasRoute(DebtsRoute::class)
+        )
+
+internal fun NavController.navigateTopLevelTab(route: Any) {
+    // 1. Pop any secondary pages without saving state until a top-level tab is showing.
+    while (currentBackStackEntry?.destination?.let { !it.isTopLevelTab() } == true) {
+        if (!popBackStack()) break
+    }
+    // 2. If the requested tab is already showing, stop here.
+    if (currentBackStackEntry?.destination?.hasRoute(route::class) == true) {
+        return
+    }
+    // 3. For Overview, pop back to OverviewRoute (saving the departing tab's state) and never restoreState.
+    if (route == OverviewRoute) {
+        val popped = popBackStack(
+            route = OverviewRoute,
+            inclusive = false,
+            saveState = true
+        )
+        if (!popped) {
+            navigate(OverviewRoute) {
+                popUpTo(graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = false
+            }
+        }
+        return
+    }
+    // 4. For other top-level tabs, keep popUpTo/saveState/restoreState so filters and scroll position persist.
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) {
+            saveState = true
+        }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
+internal fun NavController.navigateSecondaryPage(route: Any) {
+    navigate(route) {
+        launchSingleTop = true
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -307,27 +360,20 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     }
 
     fun navigateTopLevel(route: Any) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
-            launchSingleTop = true
-            restoreState = true
-        }
+        showMoreSheet = false
+        navController.navigateTopLevelTab(route)
     }
 
     fun navigateSecondary(route: Any) {
         showMoreSheet = false
-        navController.navigate(route) {
-            launchSingleTop = true
-        }
+        navController.navigateSecondaryPage(route)
     }
 
     val isOverview = currentDest?.hasRoute(OverviewRoute::class) == true
     val isLedger = currentDest?.hasRoute(LedgerRoute::class) == true
     val isAnalytics = currentDest?.hasRoute(AnalyticsRoute::class) == true
     val isDebts = currentDest?.hasRoute(DebtsRoute::class) == true
-    val isTopLevel = isOverview || isLedger || isAnalytics || isDebts
+    val isTopLevel = currentDest.isTopLevelTab()
 
     val secondaryTitle = when {
         currentDest?.hasRoute(QuickAddRoute::class) == true -> "Quick Add"
