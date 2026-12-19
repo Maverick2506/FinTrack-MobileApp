@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ObservedAppRecord
+import com.example.data.ObservedAppsEngine
 import com.example.data.PendingPaymentPrompt
 import com.example.domain.FormatUtils
 import com.example.domain.PaymentNotificationParser
@@ -269,7 +272,7 @@ fun PaymentPromptsSettingsSection(
     notificationAccessEnabled: Boolean,
     hasNotificationPermission: Boolean,
     enabledPackages: Set<String>,
-    observedPackages: Set<String>,
+    observedApps: List<ObservedAppRecord>,
     pendingCount: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onOpenNotificationAccessSettings: () -> Unit,
@@ -277,29 +280,42 @@ fun PaymentPromptsSettingsSection(
     onRequestNotificationPermission: () -> Unit,
     onTogglePackageEnabled: (String, Boolean) -> Unit,
     onAddPackage: (String) -> Unit,
+    onClearDisabledObservedApps: () -> Unit,
     onSendTestPrompt: () -> Unit,
     onPastePaymentAlert: (String) -> Unit
 ) {
-    var showAddPackageDialog by remember { mutableStateOf(false) }
+    var showAddAppDialog by remember { mutableStateOf(false) }
     var showPasteAlertDialog by remember { mutableStateOf(false) }
 
-    val builtInPackages = remember {
-        listOf(
-            PaymentNotificationParser.PKG_GOOGLE_WALLET to "Google Wallet",
-            PaymentNotificationParser.PKG_SAMSUNG_PAY to "Samsung Wallet / Pay",
-            PaymentNotificationParser.PKG_GOOGLE_PLAY_SERVICES to "Google Play services"
-        )
+    val packagesToResolve = remember(enabledPackages, observedApps, showAddAppDialog) {
+        buildList {
+            addAll(ObservedAppsEngine.MAIN_BUILT_IN_PACKAGES)
+            addAll(enabledPackages)
+            if (showAddAppDialog) {
+                add(PaymentNotificationParser.PKG_GOOGLE_PLAY_SERVICES)
+                observedApps.forEach { add(it.packageName) }
+            }
+        }
     }
-    val builtInKeys = remember(builtInPackages) { builtInPackages.map { it.first.lowercase() }.toSet() }
-    val otherPackages = remember(enabledPackages, observedPackages, builtInKeys) {
-        (enabledPackages + observedPackages)
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it.lowercase() !in builtInKeys }
-            .distinctBy { it.lowercase() }
-            .sortedWith(
-                compareByDescending<String> { pkg -> enabledPackages.any { it.equals(pkg, ignoreCase = true) } }
-                    .thenBy { it.lowercase() }
+    val resolvedApps = rememberResolvedAppInfoMap(packagesToResolve)
+
+    val mainPackages by remember(enabledPackages, resolvedApps) {
+        derivedStateOf {
+            ObservedAppsEngine.buildMainSectionPackages(
+                enabledPackages = enabledPackages,
+                labelResolver = { pkg ->
+                    resolvedApps[pkg]?.displayName ?: ObservedAppsEngine.defaultDisplayName(pkg)
+                }
             )
+        }
+    }
+    val disabledSeenCount = remember(observedApps, enabledPackages) {
+        val enabledKeys = enabledPackages.map { it.trim().lowercase() }.toSet()
+        val builtInKeys = ObservedAppsEngine.MAIN_BUILT_IN_PACKAGES.map { it.lowercase() }.toSet()
+        observedApps.count { app ->
+            val key = app.packageName.trim().lowercase()
+            key !in enabledKeys && key !in builtInKeys
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -473,71 +489,79 @@ fun PaymentPromptsSettingsSection(
 
                 HorizontalDivider(color = GlassBorder)
 
-                // Allowed & observed app package list
+                // Shortened app list: Google Wallet, Samsung Wallet / Pay, and any turned-on apps
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Apps to watch",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Zinc100
-                            )
-                            Text(
-                                text = "Stores package names only. Other apps are dropped without reading.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Zinc400
-                            )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Apps to watch",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Zinc100
+                        )
+                        Text(
+                            text = "Stores package names only. Other apps are dropped without reading.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Zinc400
+                        )
+                    }
+
+                    mainPackages.forEach { pkg ->
+                        val isOn = enabledPackages.any { it.equals(pkg, ignoreCase = true) }
+                        val resolved = resolvedApps[pkg]
+                        val displayName = resolved?.displayName ?: ObservedAppsEngine.defaultDisplayName(pkg)
+                        val explanation = if (pkg.equals(PaymentNotificationParser.PKG_GOOGLE_PLAY_SERVICES, ignoreCase = true)) {
+                            ObservedAppsEngine.GOOGLE_PLAY_SERVICES_EXPLANATION
+                        } else {
+                            null
                         }
-                        IconButton(
-                            onClick = { showAddPackageDialog = true },
-                            modifier = Modifier.testTag("settings_payment_prompts_add_app_button")
+                        PaymentPromptAppToggleRow(
+                            displayName = displayName,
+                            packageName = pkg,
+                            icon = resolved?.icon,
+                            checked = isOn,
+                            onCheckedChange = { checked -> onTogglePackageEnabled(pkg, checked) },
+                            testTagName = "settings_payment_app_${pkg.replace('.', '_')}",
+                            explanation = explanation
+                        )
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showAddAppDialog = true }
+                            .testTag("settings_payment_prompts_add_app_button"),
+                        color = Zinc850,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, GlassBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
-                                contentDescription = "Add app package",
-                                tint = Emerald400
+                                contentDescription = null,
+                                tint = Emerald400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (disabledSeenCount > 0) {
+                                    "Add another app ($disabledSeenCount seen)"
+                                } else {
+                                    "Add another app"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = Emerald400,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    builtInPackages.forEach { (pkg, label) ->
-                        val isOn = enabledPackages.any { it.equals(pkg, ignoreCase = true) }
-                        PaymentPromptPackageToggleRow(
-                            title = label,
-                            packageName = pkg,
-                            checked = isOn,
-                            onCheckedChange = { checked -> onTogglePackageEnabled(pkg, checked) },
-                            testTagName = "settings_payment_app_${pkg.replace('.', '_')}"
-                        )
-                    }
-
-                    if (otherPackages.isNotEmpty()) {
-                        Text(
-                            text = "Apps seen since access was enabled",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Zinc400,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                        otherPackages.forEach { pkg ->
-                            val isOn = enabledPackages.any { it.equals(pkg, ignoreCase = true) }
-                            PaymentPromptPackageToggleRow(
-                                title = pkg,
-                                packageName = if (isOn) "Enabled" else "Seen notification · off",
-                                checked = isOn,
-                                onCheckedChange = { checked -> onTogglePackageEnabled(pkg, checked) },
-                                testTagName = "settings_payment_app_${pkg.replace('.', '_')}"
-                            )
-                        }
-                    } else if (notificationAccessEnabled && enabled) {
-                        Text(
-                            text = "Other apps (like your bank) will appear here after they send a notification so you can turn them on.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Zinc500
-                        )
                     }
                 }
 
@@ -611,49 +635,14 @@ fun PaymentPromptsSettingsSection(
         }
     }
 
-    if (showAddPackageDialog) {
-        var pkgInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddPackageDialog = false },
-            containerColor = Zinc900,
-            titleContentColor = Zinc100,
-            title = { Text("Add payment app package", style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter an app package name (for example, your bank app's package ID). Only the package name is stored.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400
-                    )
-                    OutlinedTextField(
-                        value = pkgInput,
-                        onValueChange = { pkgInput = it },
-                        label = { Text("Package name") },
-                        placeholder = { Text("com.example.bank") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("add_payment_app_package_input")
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = pkgInput.trim().contains("."),
-                    onClick = {
-                        onAddPackage(pkgInput.trim())
-                        showAddPackageDialog = false
-                    },
-                    modifier = Modifier.testTag("confirm_add_payment_app_package_button")
-                ) {
-                    Text("Add", color = if (pkgInput.trim().contains(".")) Emerald400 else Zinc500)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddPackageDialog = false }) {
-                    Text("Cancel", color = Zinc400)
-                }
-            }
+    if (showAddAppDialog) {
+        AddPaymentPromptAppDialog(
+            observedApps = observedApps,
+            enabledPackages = enabledPackages,
+            resolvedApps = resolvedApps,
+            onEnablePackage = { pkg -> onAddPackage(pkg) },
+            onClearDisabledObservedApps = onClearDisabledObservedApps,
+            onDismiss = { showAddAppDialog = false }
         )
     }
 
@@ -701,54 +690,6 @@ fun PaymentPromptsSettingsSection(
                     Text("Cancel", color = Zinc400)
                 }
             }
-        )
-    }
-}
-
-@Composable
-private fun PaymentPromptPackageToggleRow(
-    title: String,
-    packageName: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTagName: String
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Zinc850)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Zinc100,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = packageName,
-                style = MaterialTheme.typography.labelSmall,
-                color = Zinc400,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Zinc950,
-                checkedTrackColor = Emerald400,
-                uncheckedThumbColor = Zinc400,
-                uncheckedTrackColor = Zinc800
-            ),
-            modifier = Modifier.testTag(testTagName)
         )
     }
 }

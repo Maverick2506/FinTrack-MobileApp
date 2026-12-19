@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ObservedAppRecord
 import com.example.data.model.AppThemePreset
 import com.example.data.remote.AiUsageStatus
 import com.example.domain.FormatUtils
@@ -129,7 +130,7 @@ fun MoreMenuSheetContent(
     notificationAccessEnabled: Boolean = false,
     hasNotificationPermission: Boolean = true,
     paymentPromptPackages: Set<String> = emptySet(),
-    observedPaymentPromptPackages: Set<String> = emptySet(),
+    observedPaymentPromptApps: List<ObservedAppRecord> = emptyList(),
     pendingPaymentPromptCount: Int = 0,
     onTogglePaymentPrompts: (Boolean) -> Unit = {},
     onOpenNotificationAccessSettings: () -> Unit = {},
@@ -137,6 +138,7 @@ fun MoreMenuSheetContent(
     onRequestNotificationPermission: () -> Unit = {},
     onTogglePaymentPromptPackage: (String, Boolean) -> Unit = { _, _ -> },
     onAddPaymentPromptPackage: (String) -> Unit = {},
+    onClearDisabledObservedPaymentPromptApps: () -> Unit = {},
     onSendTestPaymentPrompt: () -> Unit = {},
     onPastePaymentAlert: (String) -> Unit = {}
 ) {
@@ -249,7 +251,7 @@ fun MoreMenuSheetContent(
                         notificationAccessEnabled = notificationAccessEnabled,
                         hasNotificationPermission = hasNotificationPermission,
                         enabledPackages = paymentPromptPackages,
-                        observedPackages = observedPaymentPromptPackages,
+                        observedApps = observedPaymentPromptApps,
                         pendingCount = pendingPaymentPromptCount,
                         onToggleEnabled = onTogglePaymentPrompts,
                         onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
@@ -257,6 +259,7 @@ fun MoreMenuSheetContent(
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onTogglePackageEnabled = onTogglePaymentPromptPackage,
                         onAddPackage = onAddPaymentPromptPackage,
+                        onClearDisabledObservedApps = onClearDisabledObservedPaymentPromptApps,
                         onSendTestPrompt = onSendTestPaymentPrompt,
                         onPastePaymentAlert = onPastePaymentAlert
                     )

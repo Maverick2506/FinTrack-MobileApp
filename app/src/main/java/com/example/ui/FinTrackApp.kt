@@ -999,7 +999,7 @@ fun FinTrackApp(
                     notificationAccessEnabled = notificationAccessEnabled,
                     hasNotificationPermission = uiState.hasNotificationPermission,
                     paymentPromptPackages = paymentPromptState.enabledPackages,
-                    observedPaymentPromptPackages = paymentPromptState.observedPackages,
+                    observedPaymentPromptApps = paymentPromptState.observedApps,
                     pendingPaymentPromptCount = paymentPromptState.pendingItems.size,
                     onTogglePaymentPrompts = { enabled ->
                         if (enabled && !uiState.hasNotificationPermission) {
@@ -1014,6 +1014,9 @@ fun FinTrackApp(
                         viewModel.setPaymentPromptPackageEnabled(pkg, enabled)
                     },
                     onAddPaymentPromptPackage = { pkg -> viewModel.addPaymentPromptPackage(pkg) },
+                    onClearDisabledObservedPaymentPromptApps = {
+                        viewModel.clearDisabledObservedPaymentPromptApps()
+                    },
                     onSendTestPaymentPrompt = {
                         if (!uiState.hasNotificationPermission) {
                             requestNotificationPermission()

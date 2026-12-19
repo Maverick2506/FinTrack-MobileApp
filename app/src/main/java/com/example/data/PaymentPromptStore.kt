@@ -231,27 +231,24 @@ class PaymentPromptRecordCoordinator {
 }
 
 @Serializable
-private data class PaymentPromptPersistedState(
+internal data class PaymentPromptPersistedState(
     val enabled: Boolean = false,
     val enabledPackages: List<String> = PaymentNotificationParser.DEFAULT_ENABLED_PACKAGES.toList(),
     val observedPackages: List<String> = emptyList(),
+    val observedApps: List<ObservedAppRecord> = emptyList(),
     val items: List<PendingPaymentPrompt> = emptyList(),
     val cardMappings: Map<String, String> = emptyMap()
 )
 
 /**
  * Local-only SharedPreferences store for pending payment prompts, enabled packages,
- * observed sender package names (package names only), and remembered card mappings.
+ * observed sender package names with last-seen times (package names only), and remembered card mappings.
  * Explicitly excluded from Android Auto Backup and Device Transfer in backup_rules.xml
  * and data_extraction_rules.xml. Never logs any notification text.
  */
 class PaymentPromptStore private constructor(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
 
     private val lock = Any()
     private val _state = MutableStateFlow(loadStateLocked())
@@ -297,15 +294,37 @@ class PaymentPromptStore private constructor(context: Context) {
     }
 
     /**
-     * Records ONLY the package name of an app that sent a notification (never text/metadata).
+     * Records ONLY the package name and last-seen time of an app that sent a notification
+     * (never notification text or metadata). Throttled to write at most once per hour per app.
+     * Returns true if storage was updated.
      */
-    fun recordObservedPackage(packageName: String) = synchronized(lock) {
-        val clean = packageName.trim()
-        if (clean.isEmpty()) return
+    fun recordObservedPackage(
+        packageName: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean = synchronized(lock) {
+        val current = _state.value
+        val result = ObservedAppsEngine.recordObserved(
+            existingApps = current.observedApps,
+            enabledPackages = current.enabledPackages,
+            packageName = packageName,
+            nowMillis = nowMillis
+        )
+        if (!result.shouldPersist) return false
+        saveStateLocked(current.copy(observedApps = result.updatedApps))
+        true
+    }
+
+    /**
+     * Removes seen apps that are turned off without modifying enabled apps, pending prompts,
+     * card choices, or the main on/off setting.
+     */
+    fun clearDisabledObservedPackages() = synchronized(lock) {
         val current = loadStateLocked()
-        if (current.observedPackages.any { it.equals(clean, ignoreCase = true) }) return
-        val next = (current.observedPackages + clean).toList().takeLast(MAX_OBSERVED_PACKAGES).toSet()
-        saveStateLocked(current.copy(observedPackages = next))
+        val kept = ObservedAppsEngine.clearDisabled(
+            existingApps = current.observedApps,
+            enabledPackages = current.enabledPackages
+        )
+        saveStateLocked(current.copy(observedApps = kept))
     }
 
     fun ingestParsed(
@@ -385,23 +404,10 @@ class PaymentPromptStore private constructor(context: Context) {
         saveStateLocked(current.copy(allItems = updated))
     }
 
-    private fun loadStateLocked(): PaymentPromptStoreSnapshot {
+    private fun loadStateLocked(nowMillis: Long = System.currentTimeMillis()): PaymentPromptStoreSnapshot {
         val raw = prefs.getString(KEY_STATE_JSON, null)
-        val persisted = if (raw.isNullOrBlank()) {
-            PaymentPromptPersistedState()
-        } else {
-            runCatching { json.decodeFromString<PaymentPromptPersistedState>(raw) }
-                .getOrElse { PaymentPromptPersistedState() }
-        }
-        val pruned = PaymentPromptQueueEngine.pruneExpired(persisted.items)
-        val snapshot = PaymentPromptStoreSnapshot(
-            enabled = persisted.enabled,
-            enabledPackages = persisted.enabledPackages.toSet(),
-            observedPackages = persisted.observedPackages.toSet(),
-            allItems = pruned,
-            cardMappings = persisted.cardMappings
-        )
-        if (pruned.size != persisted.items.size) {
+        val (snapshot, needsPruneWrite) = decodePersistedStateWithStatus(raw, nowMillis)
+        if (needsPruneWrite) {
             writeSnapshotLocked(snapshot)
         }
         return snapshot
@@ -415,15 +421,7 @@ class PaymentPromptStore private constructor(context: Context) {
     }
 
     private fun writeSnapshotLocked(snapshot: PaymentPromptStoreSnapshot) {
-        val payload = PaymentPromptPersistedState(
-            enabled = snapshot.enabled,
-            enabledPackages = snapshot.enabledPackages.toList(),
-            observedPackages = snapshot.observedPackages.toList(),
-            items = snapshot.allItems,
-            cardMappings = snapshot.cardMappings
-        )
-        val encoded = runCatching { json.encodeToString(PaymentPromptPersistedState.serializer(), payload) }
-            .getOrNull() ?: return
+        val encoded = encodePersistedState(snapshot) ?: return
         prefs.edit().putString(KEY_STATE_JSON, encoded).apply()
     }
 
@@ -432,7 +430,54 @@ class PaymentPromptStore private constructor(context: Context) {
         const val SOURCE_SHARED_OR_PASTED = "manual.shared.payment_prompt"
         const val SOURCE_TEST_PROMPT = PaymentNotificationParser.PKG_GOOGLE_WALLET
         private const val KEY_STATE_JSON = "payment_prompts_state_json"
-        private const val MAX_OBSERVED_PACKAGES = 100
+
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+        internal fun decodePersistedState(
+            rawJson: String?,
+            nowMillis: Long = System.currentTimeMillis()
+        ): PaymentPromptStoreSnapshot = decodePersistedStateWithStatus(rawJson, nowMillis).first
+
+        private fun decodePersistedStateWithStatus(
+            rawJson: String?,
+            nowMillis: Long
+        ): Pair<PaymentPromptStoreSnapshot, Boolean> {
+            val persisted = if (rawJson.isNullOrBlank()) {
+                PaymentPromptPersistedState()
+            } else {
+                runCatching { json.decodeFromString<PaymentPromptPersistedState>(rawJson) }
+                    .getOrElse { PaymentPromptPersistedState() }
+            }
+            val pruned = PaymentPromptQueueEngine.pruneExpired(persisted.items, nowMillis)
+            val migratedObserved = ObservedAppsEngine.migrateLegacyObservedPackages(
+                observedApps = persisted.observedApps,
+                legacyObservedPackages = persisted.observedPackages
+            )
+            val snapshot = PaymentPromptStoreSnapshot(
+                enabled = persisted.enabled,
+                enabledPackages = persisted.enabledPackages.toSet(),
+                observedApps = migratedObserved,
+                allItems = pruned,
+                cardMappings = persisted.cardMappings
+            )
+            return snapshot to (pruned.size != persisted.items.size)
+        }
+
+        internal fun encodePersistedState(snapshot: PaymentPromptStoreSnapshot): String? {
+            val payload = PaymentPromptPersistedState(
+                enabled = snapshot.enabled,
+                enabledPackages = snapshot.enabledPackages.toList(),
+                observedPackages = emptyList(),
+                observedApps = snapshot.observedApps,
+                items = snapshot.allItems,
+                cardMappings = snapshot.cardMappings
+            )
+            return runCatching { json.encodeToString(PaymentPromptPersistedState.serializer(), payload) }
+                .getOrNull()
+        }
 
         @Volatile
         private var instance: PaymentPromptStore? = null
@@ -448,10 +493,13 @@ class PaymentPromptStore private constructor(context: Context) {
 data class PaymentPromptStoreSnapshot(
     val enabled: Boolean = false,
     val enabledPackages: Set<String> = PaymentNotificationParser.DEFAULT_ENABLED_PACKAGES,
-    val observedPackages: Set<String> = emptySet(),
+    val observedApps: List<ObservedAppRecord> = emptyList(),
     val allItems: List<PendingPaymentPrompt> = emptyList(),
     val cardMappings: Map<String, String> = emptyMap()
 ) {
+    val observedPackages: Set<String>
+        get() = observedApps.map { it.packageName }.toSet()
+
     val pendingItems: List<PendingPaymentPrompt>
         get() = allItems
             .filter { it.status == PaymentPromptStatus.PENDING }

@@ -2804,6 +2804,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         paymentPromptStore.removeEnabledPackage(packageName)
     }
 
+    fun clearDisabledObservedPaymentPromptApps() {
+        paymentPromptStore.clearDisabledObservedPackages()
+        notify("Cleared turned-off seen apps")
+    }
+
     fun findPendingPaymentPromptById(promptId: String): PendingPaymentPrompt? {
         paymentPromptStore.reloadFromDisk()
         return paymentPromptStore.findPendingById(promptId)
