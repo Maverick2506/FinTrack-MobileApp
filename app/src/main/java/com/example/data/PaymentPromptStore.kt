@@ -1,0 +1,449 @@
+package com.example.data
+
+import android.content.Context
+import com.example.domain.PaymentNotificationParser
+import com.example.domain.PaymentParseOutcome
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.util.UUID
+import kotlin.math.abs
+
+@Serializable
+enum class PaymentPromptStatus {
+    PENDING,
+    RECORDED,
+    DISMISSED
+}
+
+@Serializable
+data class PendingPaymentPrompt(
+    val id: String = UUID.randomUUID().toString(),
+    val sourcePackage: String,
+    val notificationKey: String? = null,
+    val arrivedAtMillis: Long,
+    val amount: Double? = null,
+    val originalForeignAmount: String? = null,
+    val merchant: String? = null,
+    val cardHint: String? = null,
+    val cardLast4: String? = null,
+    val rawText: String,
+    val isIncomplete: Boolean = false,
+    val status: PaymentPromptStatus = PaymentPromptStatus.PENDING
+)
+
+data class PaymentPromptIngestResult(
+    val updatedItems: List<PendingPaymentPrompt>,
+    val resultingPrompt: PendingPaymentPrompt?,
+    val shouldNotify: Boolean,
+    val mergedIntoExisting: Boolean = false,
+    val ignoredAsUpdate: Boolean = false
+)
+
+/**
+ * Pure Kotlin queue & deduplication engine for pending payment prompts.
+ * - Same notification key alone never drops a payment (wallet apps reuse keys).
+ *   Treats as an update ONLY when the key matches, arrival is within 2 minutes,
+ *   and amount & merchant match or were missing before; fills in missing fields.
+ * - Merges the same amount from different apps within 3 minutes, including items
+ *   already recorded or ignored, without asking again.
+ * - Keeps two separate payments of the same amount from the same app.
+ * - Removes items older than 30 days.
+ */
+object PaymentPromptQueueEngine {
+
+    const val SAME_KEY_UPDATE_WINDOW_MS: Long = 2L * 60L * 1000L
+    const val CROSS_APP_MERGE_WINDOW_MS: Long = 3L * 60L * 1000L
+    const val RETENTION_MS: Long = 30L * 24L * 60L * 60L * 1000L
+
+    fun pruneExpired(
+        items: List<PendingPaymentPrompt>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<PendingPaymentPrompt> {
+        return items.filter { nowMillis - it.arrivedAtMillis <= RETENTION_MS }
+    }
+
+    fun ingest(
+        existingItems: List<PendingPaymentPrompt>,
+        candidate: PendingPaymentPrompt,
+        nowMillis: Long = candidate.arrivedAtMillis
+    ): PaymentPromptIngestResult {
+        val activeItems = pruneExpired(existingItems, nowMillis)
+
+        // 1. Check for a quick update to the same notification key (within 2 minutes,
+        //    and amount & merchant match or were missing before).
+        val key = candidate.notificationKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (key != null) {
+            val updateIndex = activeItems.indexOfFirst { existing ->
+                existing.sourcePackage.equals(candidate.sourcePackage, ignoreCase = true) &&
+                    existing.notificationKey == key &&
+                    abs(existing.arrivedAtMillis - candidate.arrivedAtMillis) <= SAME_KEY_UPDATE_WINDOW_MS &&
+                    isSameKeyUpdateCompatible(existing, candidate)
+            }
+            if (updateIndex >= 0) {
+                val existing = activeItems[updateIndex]
+                val merged = mergeMissingFields(existing, candidate)
+                val updated = activeItems.toMutableList().apply { set(updateIndex, merged) }
+                return PaymentPromptIngestResult(
+                    updatedItems = updated,
+                    resultingPrompt = merged,
+                    shouldNotify = false,
+                    ignoredAsUpdate = true
+                )
+            }
+        }
+
+        // 2. Merge the same amount from DIFFERENT apps within 3 minutes — including items
+        //    already recorded or ignored, without asking again.
+        if (candidate.amount != null && candidate.amount > 0.0) {
+            val mergeIndex = activeItems.indexOfFirst { existing ->
+                !existing.sourcePackage.equals(candidate.sourcePackage, ignoreCase = true) &&
+                    existing.amount != null &&
+                    abs(existing.amount - candidate.amount) < 0.005 &&
+                    abs(existing.arrivedAtMillis - candidate.arrivedAtMillis) <= CROSS_APP_MERGE_WINDOW_MS
+            }
+            if (mergeIndex >= 0) {
+                val existing = activeItems[mergeIndex]
+                val merged = if (existing.status == PaymentPromptStatus.PENDING) {
+                    mergeMissingFields(existing, candidate)
+                } else {
+                    existing
+                }
+                val updated = activeItems.toMutableList().apply { set(mergeIndex, merged) }
+                return PaymentPromptIngestResult(
+                    updatedItems = updated,
+                    resultingPrompt = merged,
+                    shouldNotify = false,
+                    mergedIntoExisting = true
+                )
+            }
+        }
+
+        // 3. Keep as a distinct new pending payment (including reused keys with a different payment
+        //    or two separate payments of the same amount from the same app).
+        val updated = listOf(candidate) + activeItems
+        return PaymentPromptIngestResult(
+            updatedItems = updated,
+            resultingPrompt = candidate,
+            shouldNotify = true
+        )
+    }
+
+    private fun isSameKeyUpdateCompatible(
+        existing: PendingPaymentPrompt,
+        candidate: PendingPaymentPrompt
+    ): Boolean {
+        val amountCompatible = when {
+            existing.amount == null && existing.originalForeignAmount.isNullOrBlank() -> true
+            existing.amount != null && candidate.amount != null -> abs(existing.amount - candidate.amount) < 0.005
+            existing.amount != null && candidate.amount == null -> candidate.originalForeignAmount.isNullOrBlank()
+            existing.amount == null && candidate.amount == null -> {
+                existing.originalForeignAmount.isNullOrBlank() ||
+                    candidate.originalForeignAmount.isNullOrBlank() ||
+                    existing.originalForeignAmount.equals(candidate.originalForeignAmount, ignoreCase = true)
+            }
+            else -> false
+        }
+        if (!amountCompatible) return false
+
+        val existingMerchant = existing.merchant?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateMerchant = candidate.merchant?.trim()?.takeIf { it.isNotEmpty() }
+        val merchantCompatible = when {
+            existingMerchant == null -> true
+            candidateMerchant == null -> true
+            else -> existingMerchant.equals(candidateMerchant, ignoreCase = true)
+        }
+        return merchantCompatible
+    }
+
+    private fun mergeMissingFields(
+        existing: PendingPaymentPrompt,
+        candidate: PendingPaymentPrompt
+    ): PendingPaymentPrompt {
+        val mergedAmount = existing.amount ?: candidate.amount
+        val mergedForeign = existing.originalForeignAmount?.takeIf { it.isNotBlank() }
+            ?: candidate.originalForeignAmount?.takeIf { it.isNotBlank() }
+        val mergedMerchant = existing.merchant?.takeIf { it.isNotBlank() }
+            ?: candidate.merchant?.takeIf { it.isNotBlank() }
+        val mergedCardHint = existing.cardHint?.takeIf { it.isNotBlank() }
+            ?: candidate.cardHint?.takeIf { it.isNotBlank() }
+        val mergedCardLast4 = existing.cardLast4?.takeIf { it.isNotBlank() }
+            ?: candidate.cardLast4?.takeIf { it.isNotBlank() }
+        val mergedRaw = if (candidate.rawText.length > existing.rawText.length) {
+            candidate.rawText
+        } else {
+            existing.rawText
+        }
+        return existing.copy(
+            amount = mergedAmount,
+            originalForeignAmount = mergedForeign,
+            merchant = mergedMerchant,
+            cardHint = mergedCardHint,
+            cardLast4 = mergedCardLast4,
+            rawText = mergedRaw,
+            isIncomplete = mergedAmount == null || mergedMerchant.isNullOrBlank() || !mergedForeign.isNullOrBlank()
+        )
+    }
+}
+
+/**
+ * Coordinates single-flight recording of a pending payment prompt so rapid double taps
+ * or retries use the pending prompt's UUID as clientRef and never save twice.
+ * Marks a prompt recorded ONLY after the save succeeds or is queued.
+ */
+class PaymentPromptRecordCoordinator {
+    private val inFlightIds = mutableSetOf<String>()
+
+    @Synchronized
+    fun tryBeginRecord(prompt: PendingPaymentPrompt): String? {
+        if (prompt.status != PaymentPromptStatus.PENDING) return null
+        if (!inFlightIds.add(prompt.id)) return null
+        return prompt.id
+    }
+
+    @Synchronized
+    fun onRecordCommitted(promptId: String, markRecorded: (String) -> Unit) {
+        inFlightIds.remove(promptId)
+        markRecorded(promptId)
+    }
+
+    @Synchronized
+    fun onRecordFailed(promptId: String) {
+        inFlightIds.remove(promptId)
+    }
+
+    @Synchronized
+    fun isInFlight(promptId: String): Boolean = promptId in inFlightIds
+}
+
+@Serializable
+private data class PaymentPromptPersistedState(
+    val enabled: Boolean = false,
+    val enabledPackages: List<String> = PaymentNotificationParser.DEFAULT_ENABLED_PACKAGES.toList(),
+    val observedPackages: List<String> = emptyList(),
+    val items: List<PendingPaymentPrompt> = emptyList(),
+    val cardMappings: Map<String, String> = emptyMap()
+)
+
+/**
+ * Local-only SharedPreferences store for pending payment prompts, enabled packages,
+ * observed sender package names (package names only), and remembered card mappings.
+ * Explicitly excluded from Android Auto Backup and Device Transfer in backup_rules.xml
+ * and data_extraction_rules.xml. Never logs any notification text.
+ */
+class PaymentPromptStore private constructor(context: Context) {
+
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val lock = Any()
+    private val _state = MutableStateFlow(loadStateLocked())
+    val state: StateFlow<PaymentPromptStoreSnapshot> = _state.asStateFlow()
+
+    fun reloadFromDisk(): PaymentPromptStoreSnapshot = synchronized(lock) {
+        val loaded = loadStateLocked()
+        _state.value = loaded
+        loaded
+    }
+
+    fun snapshot(): PaymentPromptStoreSnapshot = _state.value
+
+    fun setEnabled(enabled: Boolean) = synchronized(lock) {
+        val current = loadStateLocked()
+        saveStateLocked(current.copy(enabled = enabled))
+    }
+
+    fun setPackageEnabled(packageName: String, enabled: Boolean) = synchronized(lock) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        val current = loadStateLocked()
+        val updated = if (enabled) {
+            if (current.enabledPackages.any { it.equals(clean, ignoreCase = true) }) {
+                current.enabledPackages
+            } else {
+                current.enabledPackages + clean
+            }
+        } else {
+            current.enabledPackages
+                .filterNot { it.equals(clean, ignoreCase = true) }
+                .toSet()
+        }
+        saveStateLocked(current.copy(enabledPackages = updated))
+    }
+
+    fun addEnabledPackage(packageName: String) {
+        setPackageEnabled(packageName, enabled = true)
+    }
+
+    fun removeEnabledPackage(packageName: String) {
+        setPackageEnabled(packageName, enabled = false)
+    }
+
+    /**
+     * Records ONLY the package name of an app that sent a notification (never text/metadata).
+     */
+    fun recordObservedPackage(packageName: String) = synchronized(lock) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        val current = loadStateLocked()
+        if (current.observedPackages.any { it.equals(clean, ignoreCase = true) }) return
+        val next = (current.observedPackages + clean).toList().takeLast(MAX_OBSERVED_PACKAGES).toSet()
+        saveStateLocked(current.copy(observedPackages = next))
+    }
+
+    fun ingestParsed(
+        sourcePackage: String,
+        parsed: PaymentParseOutcome.Parsed,
+        notificationKey: String? = null,
+        arrivedAtMillis: Long = System.currentTimeMillis(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): PaymentPromptIngestResult = synchronized(lock) {
+        val current = loadStateLocked()
+        val candidate = PendingPaymentPrompt(
+            id = UUID.randomUUID().toString(),
+            sourcePackage = sourcePackage,
+            notificationKey = notificationKey,
+            arrivedAtMillis = arrivedAtMillis,
+            amount = parsed.amount,
+            originalForeignAmount = parsed.originalForeignAmount,
+            merchant = parsed.merchant,
+            cardHint = parsed.cardHint,
+            cardLast4 = parsed.cardLast4,
+            rawText = parsed.rawText,
+            isIncomplete = parsed.isIncomplete,
+            status = PaymentPromptStatus.PENDING
+        )
+        val result = PaymentPromptQueueEngine.ingest(
+            existingItems = current.allItems,
+            candidate = candidate,
+            nowMillis = nowMillis
+        )
+        saveStateLocked(current.copy(allItems = result.updatedItems))
+        result
+    }
+
+    fun markRecorded(promptId: String) = synchronized(lock) {
+        updateStatusLocked(promptId, PaymentPromptStatus.RECORDED)
+    }
+
+    fun markDismissed(promptId: String) = synchronized(lock) {
+        updateStatusLocked(promptId, PaymentPromptStatus.DISMISSED)
+    }
+
+    fun dismissAllPending() = synchronized(lock) {
+        val current = loadStateLocked()
+        val updated = current.allItems.map { item ->
+            if (item.status == PaymentPromptStatus.PENDING) {
+                item.copy(status = PaymentPromptStatus.DISMISSED)
+            } else {
+                item
+            }
+        }
+        saveStateLocked(current.copy(allItems = updated))
+    }
+
+    fun rememberCardMapping(cardHint: String?, cardLast4: String?, accountId: String) = synchronized(lock) {
+        val cleanAccountId = accountId.trim()
+        if (cleanAccountId.isEmpty()) return
+        val current = loadStateLocked()
+        val next = current.cardMappings.toMutableMap()
+        PaymentNotificationParser.normalizeCardKey(cardHint, cardLast4)?.let { next[it] = cleanAccountId }
+        cardLast4?.trim()?.takeIf { it.length == 4 && it.all(Char::isDigit) }?.let {
+            next["last4:$it"] = cleanAccountId
+        }
+        cardHint?.trim()?.lowercase()?.replace(Regex("""\s+"""), " ")?.takeIf { it.isNotEmpty() }?.let {
+            next["hint:$it"] = cleanAccountId
+        }
+        saveStateLocked(current.copy(cardMappings = next))
+    }
+
+    fun findPendingById(promptId: String): PendingPaymentPrompt? = synchronized(lock) {
+        val current = loadStateLocked()
+        current.pendingItems.firstOrNull { it.id == promptId }
+    }
+
+    private fun updateStatusLocked(promptId: String, status: PaymentPromptStatus) {
+        val current = loadStateLocked()
+        val updated = current.allItems.map { item ->
+            if (item.id == promptId) item.copy(status = status) else item
+        }
+        saveStateLocked(current.copy(allItems = updated))
+    }
+
+    private fun loadStateLocked(): PaymentPromptStoreSnapshot {
+        val raw = prefs.getString(KEY_STATE_JSON, null)
+        val persisted = if (raw.isNullOrBlank()) {
+            PaymentPromptPersistedState()
+        } else {
+            runCatching { json.decodeFromString<PaymentPromptPersistedState>(raw) }
+                .getOrElse { PaymentPromptPersistedState() }
+        }
+        val pruned = PaymentPromptQueueEngine.pruneExpired(persisted.items)
+        val snapshot = PaymentPromptStoreSnapshot(
+            enabled = persisted.enabled,
+            enabledPackages = persisted.enabledPackages.toSet(),
+            observedPackages = persisted.observedPackages.toSet(),
+            allItems = pruned,
+            cardMappings = persisted.cardMappings
+        )
+        if (pruned.size != persisted.items.size) {
+            writeSnapshotLocked(snapshot)
+        }
+        return snapshot
+    }
+
+    private fun saveStateLocked(snapshot: PaymentPromptStoreSnapshot) {
+        val pruned = PaymentPromptQueueEngine.pruneExpired(snapshot.allItems)
+        val clean = snapshot.copy(allItems = pruned)
+        writeSnapshotLocked(clean)
+        _state.value = clean
+    }
+
+    private fun writeSnapshotLocked(snapshot: PaymentPromptStoreSnapshot) {
+        val payload = PaymentPromptPersistedState(
+            enabled = snapshot.enabled,
+            enabledPackages = snapshot.enabledPackages.toList(),
+            observedPackages = snapshot.observedPackages.toList(),
+            items = snapshot.allItems,
+            cardMappings = snapshot.cardMappings
+        )
+        val encoded = runCatching { json.encodeToString(PaymentPromptPersistedState.serializer(), payload) }
+            .getOrNull() ?: return
+        prefs.edit().putString(KEY_STATE_JSON, encoded).apply()
+    }
+
+    companion object {
+        const val PREFS_NAME = "fintrack_payment_prompts_v1"
+        const val SOURCE_SHARED_OR_PASTED = "manual.shared.payment_prompt"
+        const val SOURCE_TEST_PROMPT = PaymentNotificationParser.PKG_GOOGLE_WALLET
+        private const val KEY_STATE_JSON = "payment_prompts_state_json"
+        private const val MAX_OBSERVED_PACKAGES = 100
+
+        @Volatile
+        private var instance: PaymentPromptStore? = null
+
+        fun getInstance(context: Context): PaymentPromptStore {
+            return instance ?: synchronized(this) {
+                instance ?: PaymentPromptStore(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
+
+data class PaymentPromptStoreSnapshot(
+    val enabled: Boolean = false,
+    val enabledPackages: Set<String> = PaymentNotificationParser.DEFAULT_ENABLED_PACKAGES,
+    val observedPackages: Set<String> = emptySet(),
+    val allItems: List<PendingPaymentPrompt> = emptyList(),
+    val cardMappings: Map<String, String> = emptyMap()
+) {
+    val pendingItems: List<PendingPaymentPrompt>
+        get() = allItems
+            .filter { it.status == PaymentPromptStatus.PENDING }
+            .sortedByDescending { it.arrivedAtMillis }
+}

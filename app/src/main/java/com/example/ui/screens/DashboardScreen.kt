@@ -126,7 +126,11 @@ fun DashboardScreen(
     onNavigateToNetWorth: () -> Unit,
     onNavigateToCalendar: () -> Unit,
     onOpenBackendLogin: () -> Unit,
-    onRequestNotificationPermission: () -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    pendingPaymentPrompts: List<com.example.data.PendingPaymentPrompt> = emptyList(),
+    onRecordPaymentPrompt: (com.example.data.PendingPaymentPrompt) -> Unit = {},
+    onIgnorePaymentPrompt: (String) -> Unit = {},
+    onIgnoreAllPaymentPrompts: () -> Unit = {}
 ) {
     var showSyncChecking by remember { mutableStateOf(false) }
     var showExpectedPay by remember { mutableStateOf(false) }
@@ -352,6 +356,23 @@ fun DashboardScreen(
                                 onRequestNotificationPermission = onRequestNotificationPermission,
                                 onManageReminders = onNavigateToSubscriptions,
                                 onDismiss = { viewModel.dismissCurrentReminderBanner() }
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = pendingPaymentPrompts.isNotEmpty(),
+                    enter = fadeIn(tween(220)) + expandVertically(),
+                    exit = fadeOut(tween(180)) + shrinkVertically()
+                ) {
+                    if (pendingPaymentPrompts.isNotEmpty()) {
+                        Box(modifier = Modifier.padding(top = 10.dp)) {
+                            com.example.ui.components.PaymentPromptsOverviewCard(
+                                prompts = pendingPaymentPrompts,
+                                onRecord = onRecordPaymentPrompt,
+                                onIgnore = onIgnorePaymentPrompt,
+                                onIgnoreAll = onIgnoreAllPaymentPrompts
                             )
                         }
                     }

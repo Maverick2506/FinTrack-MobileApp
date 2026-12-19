@@ -8,6 +8,10 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FinTrackRepository
+import com.example.data.PaymentPromptRecordCoordinator
+import com.example.data.PaymentPromptStore
+import com.example.data.PaymentPromptStoreSnapshot
+import com.example.data.PendingPaymentPrompt
 import com.example.data.PendingSyncCoordinator
 import com.example.data.PendingSyncItem
 import com.example.data.PendingSyncQueue
@@ -48,12 +52,18 @@ import com.example.domain.CashForecast
 import com.example.domain.DepositAllocationEngine
 import com.example.domain.ForecastEngine
 import com.example.domain.FormatUtils
+import com.example.domain.PaymentNotificationParser
+import com.example.domain.PaymentParseOutcome
 import com.example.domain.PaymentReminder
 import com.example.domain.QuickAddDraft
 import com.example.notifications.BillReminderNotificationHelper
 import com.example.notifications.BudgetNotificationHelper
+import com.example.notifications.PaymentNotificationListenerService
+import com.example.notifications.PaymentPromptNotificationHelper
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
+import com.example.ui.components.PaymentPromptEditorContext
+import com.example.ui.components.TransactionFormSubmission
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -165,6 +175,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     )
     private val backend = FinTrackBackendSync(authStore, remoteClient)
     private val pendingSyncQueue = PendingSyncQueue.getInstance(application.applicationContext)
+    private val paymentPromptStore = PaymentPromptStore.getInstance(application.applicationContext)
+    private val paymentPromptNotifier = PaymentPromptNotificationHelper(application.applicationContext)
+    private val paymentPromptCoordinator = PaymentPromptRecordCoordinator()
+    val paymentPromptState: StateFlow<PaymentPromptStoreSnapshot> = paymentPromptStore.state
+    private val _notificationAccessEnabled = MutableStateFlow(
+        PaymentNotificationListenerService.isNotificationAccessEnabled(application.applicationContext)
+    )
+    val notificationAccessEnabled: StateFlow<Boolean> = _notificationAccessEnabled.asStateFlow()
 
     private val _selectedMonth = MutableStateFlow(FormatUtils.torontoYearMonth())
     private val _dismissedAlertKeys = MutableStateFlow<Set<String>>(emptySet())
@@ -323,6 +341,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 else -> state.copy(availability = freshAvailability)
             }
         }
+        paymentPromptStore.reloadFromDisk()
+        _hasNotificationPermission.value = notificationHelper.hasNotificationPermission()
+        _notificationAccessEnabled.value =
+            PaymentNotificationListenerService.isNotificationAccessEnabled(getApplication())
         if (isConnected() && pendingSyncQueue.snapshot().isNotEmpty()) {
             viewModelScope.launch {
                 drainPendingQueueInternal(refreshAfterIfSynced = true)
@@ -1287,7 +1309,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         taxRate: Double? = null,
         baseAmount: Double? = null,
         updateTax: Boolean = false,
-        recurringGroupId: String? = null
+        recurringGroupId: String? = null,
+        clientRefOverride: String? = null,
+        onCommitted: (() -> Unit)? = null,
+        onFailed: (() -> Unit)? = null
     ) {
         val isNew = existingId == null
         val existing = existingId?.let { id ->
@@ -1357,7 +1382,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 applyToBalance = applyToBalance,
                 applyBalanceEffect = !alreadyInCardBalance,
                 autoSplits = autoSplits,
-                successMessage = message
+                successMessage = message,
+                clientRefOverride = clientRefOverride,
+                onCommitted = onCommitted,
+                onFailed = onFailed
             )
             return
         }
@@ -1458,22 +1486,26 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         applyToBalance: Boolean?,
         applyBalanceEffect: Boolean,
         autoSplits: List<Pair<String, Double>>,
-        successMessage: String
+        successMessage: String,
+        clientRefOverride: String? = null,
+        onCommitted: (() -> Unit)? = null,
+        onFailed: (() -> Unit)? = null
     ) {
+        val clientRef = clientRefOverride?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         if (!isConnected()) {
             repository.upsertTransaction(
-                tx = tx,
+                tx = tx.copy(clientRef = clientRef),
                 isNew = true,
                 applyBalanceEffect = applyBalanceEffect
             )
             if (autoSplits.isNotEmpty()) {
                 repository.contributeMultipleGoals(autoSplits, notePrefix = "Auto-allocate")
             }
+            onCommitted?.invoke()
             notify(successMessage)
             return
         }
 
-        val clientRef = UUID.randomUUID().toString()
         val isIncome = tx.type == TransactionType.INCOME
         val incomeReq = if (isIncome) backend.buildCreatePaychequeRequest(tx, clientRef) else null
         val expenseReq = if (!isIncome) backend.buildCreateExpenseRequest(tx, clientRef, applyToBalance) else null
@@ -1487,6 +1519,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             }
 
             result.onSuccess {
+                onCommitted?.invoke()
                 var splitFailure: Throwable? = null
                 if (autoSplits.isNotEmpty()) {
                     for ((goalId, splitAmount) in autoSplits) {
@@ -1540,9 +1573,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         isNew = true,
                         applyBalanceEffect = applyBalanceEffect
                     )
+                    onCommitted?.invoke()
                     _connectionState.update { it.copy(isSyncing = false, syncError = null) }
                     notify("Saved offline · Waiting to sync")
                 } else {
+                    onFailed?.invoke()
                     val msg = backend.formatError(err)
                     _connectionState.update { it.copy(isSyncing = false, syncError = msg) }
                     if (msg.isNotBlank()) notify(msg)
@@ -2738,6 +2773,185 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     fun setAppTheme(preset: AppThemePreset) {
         repository.updateAppTheme(preset)
         notify("${preset.displayName} theme applied")
+    }
+
+    // --- Payment Prompts ---
+
+    fun refreshNotificationAccessStatus() {
+        paymentPromptStore.reloadFromDisk()
+        _hasNotificationPermission.value = notificationHelper.hasNotificationPermission()
+        _notificationAccessEnabled.value =
+            PaymentNotificationListenerService.isNotificationAccessEnabled(getApplication())
+    }
+
+    fun setPaymentPromptsEnabled(enabled: Boolean) {
+        paymentPromptStore.setEnabled(enabled)
+        notify(if (enabled) "Payment prompts enabled" else "Payment prompts disabled")
+    }
+
+    fun setPaymentPromptPackageEnabled(packageName: String, enabled: Boolean) {
+        paymentPromptStore.setPackageEnabled(packageName, enabled)
+    }
+
+    fun addPaymentPromptPackage(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return
+        paymentPromptStore.addEnabledPackage(clean)
+        notify("Added $clean")
+    }
+
+    fun removePaymentPromptPackage(packageName: String) {
+        paymentPromptStore.removeEnabledPackage(packageName)
+    }
+
+    fun findPendingPaymentPromptById(promptId: String): PendingPaymentPrompt? {
+        paymentPromptStore.reloadFromDisk()
+        return paymentPromptStore.findPendingById(promptId)
+    }
+
+    fun buildPaymentPromptEditorContext(prompt: PendingPaymentPrompt): PaymentPromptEditorContext {
+        val snap = repository.snapshot.value
+        val promptStoreSnap = paymentPromptStore.snapshot()
+        val matchedCategory = PaymentNotificationParser.matchCategoryFromRules(
+            merchant = prompt.merchant,
+            rawText = prompt.rawText,
+            rules = snap.rules
+        )
+        val matchedAccountId = PaymentNotificationParser.matchCardAccountId(
+            cardHint = prompt.cardHint,
+            cardLast4 = prompt.cardLast4,
+            creditCards = snap.creditCards,
+            rememberedMappings = promptStoreSnap.cardMappings
+        )
+        val torontoDate = PaymentNotificationParser.epochMillisToTorontoDate(prompt.arrivedAtMillis)
+        return PaymentPromptEditorContext(
+            promptId = prompt.id,
+            prefillName = prompt.merchant.orEmpty(),
+            prefillAmount = prompt.amount,
+            prefillCategory = matchedCategory,
+            prefillDate = torontoDate,
+            prefillAccountId = matchedAccountId ?: "checking",
+            matchedCard = matchedAccountId != null,
+            cardHint = prompt.cardHint,
+            cardLast4 = prompt.cardLast4,
+            originalForeignAmount = prompt.originalForeignAmount,
+            rawText = prompt.rawText,
+            isIncomplete = prompt.isIncomplete
+        )
+    }
+
+    fun recordPaymentPrompt(prompt: PendingPaymentPrompt, form: TransactionFormSubmission) {
+        val clientRef = paymentPromptCoordinator.tryBeginRecord(prompt) ?: return
+        saveTransaction(
+            existingId = null,
+            name = form.name,
+            amount = form.amount,
+            type = form.type,
+            category = form.category,
+            date = form.date,
+            accountId = form.accountId,
+            accountName = form.accountName,
+            accountType = form.accountType,
+            isPaid = form.isPaid,
+            recurrence = form.recurrence,
+            notes = form.notes,
+            tags = form.tags,
+            toAccountId = form.toAccountId,
+            toAccountName = form.toAccountName,
+            updateDestination = true,
+            applyToBalance = form.applyToBalance,
+            alreadyInCardBalance = form.alreadyInCardBalance,
+            isTaxExclusive = form.isTaxExclusive,
+            taxRate = form.taxRate,
+            baseAmount = form.baseAmount,
+            updateTax = true,
+            clientRefOverride = clientRef,
+            onCommitted = {
+                paymentPromptCoordinator.onRecordCommitted(prompt.id) { id ->
+                    paymentPromptStore.markRecorded(id)
+                    paymentPromptNotifier.cancelPromptNotification(id)
+                    if (!prompt.cardHint.isNullOrBlank() || !prompt.cardLast4.isNullOrBlank()) {
+                        paymentPromptStore.rememberCardMapping(prompt.cardHint, prompt.cardLast4, form.accountId)
+                    }
+                }
+            },
+            onFailed = {
+                paymentPromptCoordinator.onRecordFailed(prompt.id)
+            }
+        )
+    }
+
+    fun ignorePaymentPrompt(promptId: String) {
+        paymentPromptStore.markDismissed(promptId)
+        paymentPromptNotifier.cancelPromptNotification(promptId)
+    }
+
+    fun ignoreAllPaymentPrompts() {
+        val pendingIds = paymentPromptStore.snapshot().pendingItems.map { it.id }
+        paymentPromptStore.dismissAllPending()
+        paymentPromptNotifier.cancelPromptNotifications(pendingIds)
+    }
+
+    fun sendTestPaymentPrompt(): PendingPaymentPrompt? {
+        val parsed = PaymentNotificationParser.parse(
+            title = "Tim Hortons",
+            text = "CA$12.50 with Visa •••• 1234",
+            bigText = null,
+            subText = "Google Wallet"
+        ) as? PaymentParseOutcome.Parsed ?: return null
+
+        val result = paymentPromptStore.ingestParsed(
+            sourcePackage = PaymentPromptStore.SOURCE_TEST_PROMPT,
+            parsed = parsed,
+            notificationKey = null,
+            arrivedAtMillis = System.currentTimeMillis()
+        )
+        val prompt = result.resultingPrompt
+        if (prompt != null) {
+            val posted = paymentPromptNotifier.postPromptNotification(prompt)
+            notify(
+                if (posted) "Test payment prompt sent (no transaction saved)"
+                else "Test prompt added to Overview (allow notifications to see shade prompt)"
+            )
+        }
+        return prompt
+    }
+
+    fun ingestSharedOrPastedPaymentAlert(
+        rawText: String,
+        sourcePackage: String = PaymentPromptStore.SOURCE_SHARED_OR_PASTED
+    ): PendingPaymentPrompt? {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return null
+        val title = if (lines.size >= 2) lines.first() else null
+        val body = if (lines.size >= 2) lines.drop(1).joinToString("\n") else lines.first()
+        val outcome = PaymentNotificationParser.parse(
+            title = title,
+            text = body,
+            bigText = rawText
+        )
+        return when (outcome) {
+            is PaymentParseOutcome.Ignored -> {
+                notify("Alert ignored (${outcome.reason.replace('_', ' ')})")
+                null
+            }
+            is PaymentParseOutcome.Parsed -> {
+                val ingest = paymentPromptStore.ingestParsed(
+                    sourcePackage = sourcePackage,
+                    parsed = outcome,
+                    notificationKey = null,
+                    arrivedAtMillis = System.currentTimeMillis()
+                )
+                val prompt = ingest.resultingPrompt
+                if (prompt != null && ingest.shouldNotify && paymentPromptStore.snapshot().enabled) {
+                    paymentPromptNotifier.postPromptNotification(prompt)
+                }
+                if (prompt != null) {
+                    notify("Payment prompt ready to review")
+                }
+                prompt
+            }
+        }
     }
 
     fun loadSampleWorkspace() {

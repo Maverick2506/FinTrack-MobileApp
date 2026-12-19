@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -233,11 +234,19 @@ internal fun NavController.navigateSecondaryPage(route: Any) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
+fun FinTrackApp(
+    viewModel: FinTrackViewModel = viewModel(),
+    launchRecordPromptId: String? = null,
+    onConsumedRecordPromptId: () -> Unit = {},
+    launchSharedPaymentText: String? = null,
+    onConsumedSharedPaymentText: () -> Unit = {}
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val advisorState by viewModel.advisorState.collectAsStateWithLifecycle()
     val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
+    val paymentPromptState by viewModel.paymentPromptState.collectAsStateWithLifecycle()
+    val notificationAccessEnabled by viewModel.notificationAccessEnabled.collectAsStateWithLifecycle()
     val pendingEditSeriesConfirm by viewModel.pendingEditSeriesConfirm.collectAsStateWithLifecycle()
     val pendingPayFromFundConfirm by viewModel.pendingPayFromFundConfirm.collectAsStateWithLifecycle()
 
@@ -264,6 +273,31 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
             .onFailure {
                 runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
             }
+    }
+
+    fun openNotificationAccessSettings() {
+        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            .onFailure {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                    )
+                }
+            }
+    }
+
+    fun openAppInfoSettings() {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)
+                )
+            )
+        }
     }
 
     fun launchUnlockPrompt() {
@@ -314,10 +348,35 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
         var openMoreToSettings by remember { mutableStateOf(false) }
         var showTxDialog by remember { mutableStateOf(false) }
     var editingTx by remember { mutableStateOf<Transaction?>(null) }
+    var recordingPrompt by remember { mutableStateOf<com.example.data.PendingPaymentPrompt?>(null) }
     var defaultTxRecurrence by remember { mutableStateOf(Recurrence.NONE) }
     var openAnalyticsBudgetsTab by remember { mutableStateOf(false) }
     var openAnalyticsSpendingTab by remember { mutableStateOf(false) }
     var pendingSignOutMode by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(launchRecordPromptId) {
+        val promptId = launchRecordPromptId?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        val prompt = viewModel.findPendingPaymentPromptById(promptId)
+        onConsumedRecordPromptId()
+        if (prompt != null) {
+            editingTx = null
+            recordingPrompt = prompt
+            defaultTxRecurrence = Recurrence.NONE
+            showTxDialog = true
+        }
+    }
+
+    LaunchedEffect(launchSharedPaymentText) {
+        val shared = launchSharedPaymentText?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        onConsumedSharedPaymentText()
+        val prompt = viewModel.ingestSharedOrPastedPaymentAlert(shared)
+        if (prompt != null) {
+            editingTx = null
+            recordingPrompt = prompt
+            defaultTxRecurrence = Recurrence.NONE
+            showTxDialog = true
+        }
+    }
 
     LaunchedEffect(showTxDialog) {
         if (showTxDialog) {
@@ -354,8 +413,11 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
     }
 
     LaunchedEffect(showMoreSheet, connectionState.authMode) {
-        if (showMoreSheet && connectionState.authMode == AuthMode.CONNECTED) {
-            viewModel.refreshSettingsParity()
+        if (showMoreSheet) {
+            viewModel.refreshNotificationAccessStatus()
+            if (connectionState.authMode == AuthMode.CONNECTED) {
+                viewModel.refreshSettingsParity()
+            }
         }
     }
 
@@ -670,7 +732,16 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                                 onNavigateToNetWorth = { navigateSecondary(NetWorthRoute) },
                                 onNavigateToCalendar = { navigateSecondary(CalendarRoute) },
                                 onOpenBackendLogin = { viewModel.openBackendLogin() },
-                                onRequestNotificationPermission = { requestNotificationPermission() }
+                                onRequestNotificationPermission = { requestNotificationPermission() },
+                                pendingPaymentPrompts = paymentPromptState.pendingItems,
+                                onRecordPaymentPrompt = { prompt ->
+                                    editingTx = null
+                                    recordingPrompt = prompt
+                                    defaultTxRecurrence = Recurrence.NONE
+                                    showTxDialog = true
+                                },
+                                onIgnorePaymentPrompt = { promptId -> viewModel.ignorePaymentPrompt(promptId) },
+                                onIgnoreAllPaymentPrompts = { viewModel.ignoreAllPaymentPrompts() }
                             )
                         }
                         composable<LedgerRoute> {
@@ -923,12 +994,51 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                     onOpenBackendLogin = {
                         showMoreSheet = false
                         viewModel.openBackendLogin()
+                    },
+                    paymentPromptsEnabled = paymentPromptState.enabled,
+                    notificationAccessEnabled = notificationAccessEnabled,
+                    hasNotificationPermission = uiState.hasNotificationPermission,
+                    paymentPromptPackages = paymentPromptState.enabledPackages,
+                    observedPaymentPromptPackages = paymentPromptState.observedPackages,
+                    pendingPaymentPromptCount = paymentPromptState.pendingItems.size,
+                    onTogglePaymentPrompts = { enabled ->
+                        if (enabled && !uiState.hasNotificationPermission) {
+                            requestNotificationPermission()
+                        }
+                        viewModel.setPaymentPromptsEnabled(enabled)
+                    },
+                    onOpenNotificationAccessSettings = { openNotificationAccessSettings() },
+                    onOpenAppInfoSettings = { openAppInfoSettings() },
+                    onRequestNotificationPermission = { requestNotificationPermission() },
+                    onTogglePaymentPromptPackage = { pkg, enabled ->
+                        viewModel.setPaymentPromptPackageEnabled(pkg, enabled)
+                    },
+                    onAddPaymentPromptPackage = { pkg -> viewModel.addPaymentPromptPackage(pkg) },
+                    onSendTestPaymentPrompt = {
+                        if (!uiState.hasNotificationPermission) {
+                            requestNotificationPermission()
+                        }
+                        viewModel.sendTestPaymentPrompt()
+                    },
+                    onPastePaymentAlert = { text ->
+                        showMoreSheet = false
+                        val prompt = viewModel.ingestSharedOrPastedPaymentAlert(text)
+                        if (prompt != null) {
+                            editingTx = null
+                            recordingPrompt = prompt
+                            defaultTxRecurrence = Recurrence.NONE
+                            showTxDialog = true
+                        }
                     }
                 )
             }
         }
 
         if (showTxDialog) {
+            val activePrompt = recordingPrompt
+            val promptContext = remember(activePrompt, uiState.snapshot.rules, uiState.snapshot.creditCards, paymentPromptState.cardMappings) {
+                activePrompt?.let { viewModel.buildPaymentPromptEditorContext(it) }
+            }
             TransactionEditorDialog(
                 existing = editingTx,
                 creditCards = uiState.snapshot.creditCards,
@@ -936,32 +1046,42 @@ fun FinTrackApp(viewModel: FinTrackViewModel = viewModel()) {
                 savingsGoals = uiState.snapshot.savingsGoals,
                 payeeSuggestions = uiState.payeeSuggestions,
                 defaultRecurrence = defaultTxRecurrence,
-                onDismiss = { showTxDialog = false },
+                paymentPromptContext = promptContext,
+                existingTransactions = uiState.activeTransactions,
+                onDismiss = {
+                    showTxDialog = false
+                    recordingPrompt = null
+                },
                 onSave = { form ->
-                    viewModel.saveTransaction(
-                        existingId = form.existingId,
-                        name = form.name,
-                        amount = form.amount,
-                        type = form.type,
-                        category = form.category,
-                        date = form.date,
-                        accountId = form.accountId,
-                        accountName = form.accountName,
-                        accountType = form.accountType,
-                        isPaid = form.isPaid,
-                        recurrence = form.recurrence,
-                        notes = form.notes,
-                        tags = form.tags,
-                        toAccountId = form.toAccountId,
-                        toAccountName = form.toAccountName,
-                        updateDestination = true,
-                        applyToBalance = form.applyToBalance,
-                        alreadyInCardBalance = form.alreadyInCardBalance,
-                        isTaxExclusive = form.isTaxExclusive,
-                        taxRate = form.taxRate,
-                        baseAmount = form.baseAmount,
-                        updateTax = true
-                    )
+                    if (activePrompt != null) {
+                        viewModel.recordPaymentPrompt(activePrompt, form)
+                        recordingPrompt = null
+                    } else {
+                        viewModel.saveTransaction(
+                            existingId = form.existingId,
+                            name = form.name,
+                            amount = form.amount,
+                            type = form.type,
+                            category = form.category,
+                            date = form.date,
+                            accountId = form.accountId,
+                            accountName = form.accountName,
+                            accountType = form.accountType,
+                            isPaid = form.isPaid,
+                            recurrence = form.recurrence,
+                            notes = form.notes,
+                            tags = form.tags,
+                            toAccountId = form.toAccountId,
+                            toAccountName = form.toAccountName,
+                            updateDestination = true,
+                            applyToBalance = form.applyToBalance,
+                            alreadyInCardBalance = form.alreadyInCardBalance,
+                            isTaxExclusive = form.isTaxExclusive,
+                            taxRate = form.taxRate,
+                            baseAmount = form.baseAmount,
+                            updateTax = true
+                        )
+                    }
                 }
             )
         }

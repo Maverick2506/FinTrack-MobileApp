@@ -36,4 +36,12 @@
     <string name="bill_reminders_channel_name">Bills &amp; Subscriptions Reminders</string>
     <string name="bill_reminders_channel_desc">Upcoming and overdue reminders for recurring subscriptions, bills, and card due dates.</string>
     <string name="label_upcoming_reminders">Upcoming Reminders</string>
+    <string name="payment_prompts_channel_name">Payment prompts</string>
+    <string name="payment_prompts_channel_desc">Local prompts asking whether to record a detected payment.</string>
+    <string name="payment_prompts_service_label">FinTrack Payment Prompts</string>
+    <string name="payment_prompts_lockscreen_title">FinTrack payment prompt</string>
+    <string name="payment_prompts_lockscreen_body">Unlock to review and record payment</string>
+    <string name="action_record">Record</string>
+    <string name="action_ignore">Ignore</string>
+    <string name="action_ignore_all">Ignore all</string>
 </resources>

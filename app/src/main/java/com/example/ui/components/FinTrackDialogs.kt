@@ -53,6 +53,10 @@ import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.Categories
 import com.example.domain.FormatUtils
+import com.example.domain.PaymentNotificationParser
+import com.example.ui.theme.Amber400
+import com.example.ui.theme.AmberBorder
+import com.example.ui.theme.AmberSurface
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldSurface
@@ -101,6 +105,21 @@ private data class PayTargetOption(
     val kind: PayTargetKind
 )
 
+data class PaymentPromptEditorContext(
+    val promptId: String,
+    val prefillName: String,
+    val prefillAmount: Double?,
+    val prefillCategory: String,
+    val prefillDate: String,
+    val prefillAccountId: String,
+    val matchedCard: Boolean,
+    val cardHint: String?,
+    val cardLast4: String?,
+    val originalForeignAmount: String?,
+    val rawText: String,
+    val isIncomplete: Boolean
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransactionEditorDialog(
@@ -110,6 +129,8 @@ fun TransactionEditorDialog(
     savingsGoals: List<SavingsGoal> = emptyList(),
     payeeSuggestions: List<String> = emptyList(),
     defaultRecurrence: Recurrence = Recurrence.NONE,
+    paymentPromptContext: PaymentPromptEditorContext? = null,
+    existingTransactions: List<Transaction> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (TransactionFormSubmission) -> Unit
 ) {
@@ -147,32 +168,50 @@ fun TransactionEditorDialog(
     val isEditingLegacyTransfer = existing?.type == TransactionType.TRANSFER &&
         !isEditingDebtOrCardPayment && !isEditingSavingsTransfer
 
-    var type by remember { mutableStateOf(existing?.type ?: TransactionType.EXPENSE) }
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var amountText by remember {
-        val initialAmt = if (existing?.isTaxExclusive == true && existing.baseAmount != null) {
-            existing.baseAmount
-        } else {
-            existing?.amount
+    var type by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.type ?: TransactionType.EXPENSE)
+    }
+    var name by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.name ?: paymentPromptContext?.prefillName ?: "")
+    }
+    var amountText by remember(existing, paymentPromptContext) {
+        val initialAmt = when {
+            existing != null && existing.isTaxExclusive == true && existing.baseAmount != null -> existing.baseAmount
+            existing != null -> existing.amount
+            paymentPromptContext != null -> paymentPromptContext.prefillAmount
+            else -> null
         }
         mutableStateOf(initialAmt?.let { "%.2f".format(it) } ?: "")
     }
-    var category by remember { mutableStateOf(existing?.category ?: "Food & Drink") }
-    var date by remember { mutableStateOf(existing?.date ?: FormatUtils.torontoTodayStr()) }
-    var selectedAccountId by remember { mutableStateOf(existing?.accountId ?: "checking") }
-    var selectedTargetId by remember { mutableStateOf(initialTargetId) }
-    var isPaid by remember { mutableStateOf(existing?.isPaid ?: true) }
-    var recurrence by remember { mutableStateOf(existing?.recurrence ?: defaultRecurrence) }
-    var notes by remember { mutableStateOf(existing?.notes ?: "") }
-    var tagsText by remember { mutableStateOf(existing?.tags?.joinToString(", ") ?: "") }
-    var alreadyInCardBalance by remember { mutableStateOf(false) }
-    var taxEnabled by remember { mutableStateOf(existing?.isTaxExclusive == true) }
-    var taxRateText by remember {
+    var category by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.category ?: paymentPromptContext?.prefillCategory ?: "Food & Drink")
+    }
+    var date by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.date ?: paymentPromptContext?.prefillDate ?: FormatUtils.torontoTodayStr())
+    }
+    var selectedAccountId by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.accountId ?: paymentPromptContext?.prefillAccountId ?: "checking")
+    }
+    var selectedTargetId by remember(existing, paymentPromptContext) { mutableStateOf(initialTargetId) }
+    var isPaid by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.isPaid ?: true)
+    }
+    var recurrence by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.recurrence ?: defaultRecurrence)
+    }
+    var notes by remember(existing, paymentPromptContext) { mutableStateOf(existing?.notes ?: "") }
+    var tagsText by remember(existing, paymentPromptContext) {
+        mutableStateOf(existing?.tags?.joinToString(", ") ?: "")
+    }
+    var alreadyInCardBalance by remember(existing, paymentPromptContext) { mutableStateOf(false) }
+    var taxEnabled by remember(existing, paymentPromptContext) { mutableStateOf(existing?.isTaxExclusive == true) }
+    var taxRateText by remember(existing, paymentPromptContext) {
         val initRate = existing?.taxRate?.let { rate ->
             if (rate % 1.0 == 0.0) rate.toInt().toString() else "%.2f".format(rate)
         } ?: "13"
         mutableStateOf(initRate)
     }
+    var saveSubmitted by remember(existing, paymentPromptContext) { mutableStateOf(false) }
 
     val selectedTarget = payTargetOptions.firstOrNull { it.id == selectedTargetId }
     val parsedAmount = amountText.toDoubleOrNull()
@@ -210,7 +249,19 @@ fun TransactionEditorDialog(
         0.0
     }
     val taxValid = !effectiveTaxEnabled || (parsedTaxRate != null && parsedTaxRate >= 0.0 && parsedTaxRate <= 100.0)
-    val canSave = name.isNotBlank() && parsedAmount != null && parsedAmount > 0.0 && validDate && taxValid
+    val effectiveAmountForDupCheck = if (effectiveTaxEnabled && totalWithTax > 0.0) totalWithTax else parsedAmount
+    val possibleDuplicate = remember(paymentPromptContext, effectiveAmountForDupCheck, date, existingTransactions) {
+        if (paymentPromptContext == null) {
+            null
+        } else {
+            PaymentNotificationParser.findPossibleDuplicateTransaction(
+                amount = effectiveAmountForDupCheck,
+                dateStr = date.trim(),
+                transactions = existingTransactions
+            )
+        }
+    }
+    val canSave = !saveSubmitted && name.isNotBlank() && parsedAmount != null && parsedAmount > 0.0 && validDate && taxValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -218,7 +269,11 @@ fun TransactionEditorDialog(
         titleContentColor = Zinc100,
         title = {
             Text(
-                text = if (existing == null) "Add Transaction" else "Edit Transaction",
+                text = when {
+                    paymentPromptContext != null -> "Record Payment"
+                    existing == null -> "Add Transaction"
+                    else -> "Edit Transaction"
+                },
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -229,6 +284,65 @@ fun TransactionEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (possibleDuplicate != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AmberSurface,
+                        border = BorderStroke(1.dp, AmberBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_duplicate_warning_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "This may already be recorded",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Amber400,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${possibleDuplicate.name} · ${FormatUtils.formatShortDateWithYear(possibleDuplicate.date)} (${if (possibleDuplicate.isPaid) "Paid" else "Unpaid"})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Zinc100
+                            )
+                        }
+                    }
+                }
+
+                if (paymentPromptContext != null && (!paymentPromptContext.originalForeignAmount.isNullOrBlank() || paymentPromptContext.isIncomplete)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Zinc850,
+                        border = BorderStroke(1.dp, GlassBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_payment_prompt_source_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!paymentPromptContext.originalForeignAmount.isNullOrBlank()) {
+                                Text(
+                                    text = "Original amount: ${paymentPromptContext.originalForeignAmount} (enter CAD amount below)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Amber400,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (paymentPromptContext.rawText.isNotBlank()) {
+                                Text(
+                                    text = paymentPromptContext.rawText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Zinc300
+                                )
+                            }
+                        }
+                    }
+                }
                 if (isEditingSavingsTransfer) {
                     val goalLabel = existingSavingsGoal?.name ?: existing?.toAccountName ?: "Savings Goal"
                     Surface(
@@ -514,6 +628,14 @@ fun TransactionEditorDialog(
 
                     if (showAccountChips) {
                         Text("Account", style = MaterialTheme.typography.labelMedium, color = Zinc400)
+                        if (paymentPromptContext != null && !paymentPromptContext.matchedCard && !paymentPromptContext.cardHint.isNullOrBlank()) {
+                            Text(
+                                text = "Detected card \"${paymentPromptContext.cardHint}\" wasn't recognized. Pick an account below to remember it on this device.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amber400,
+                                modifier = Modifier.testTag("tx_unknown_card_hint")
+                            )
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -608,6 +730,8 @@ fun TransactionEditorDialog(
             TextButton(
                 enabled = canSave,
                 onClick = {
+                    if (saveSubmitted) return@TextButton
+                    saveSubmitted = true
                     val enteredAmount = parsedAmount ?: 0.0
                     val applyTax = effectiveTaxEnabled && parsedTaxRate != null
                     val finalAmount = if (applyTax) totalWithTax else enteredAmount

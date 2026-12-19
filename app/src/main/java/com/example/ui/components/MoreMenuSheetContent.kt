@@ -124,7 +124,21 @@ fun MoreMenuSheetContent(
     onSyncNow: () -> Unit,
     onSignOut: () -> Unit,
     onSignOutAllDevices: () -> Unit,
-    onOpenBackendLogin: () -> Unit
+    onOpenBackendLogin: () -> Unit,
+    paymentPromptsEnabled: Boolean = false,
+    notificationAccessEnabled: Boolean = false,
+    hasNotificationPermission: Boolean = true,
+    paymentPromptPackages: Set<String> = emptySet(),
+    observedPaymentPromptPackages: Set<String> = emptySet(),
+    pendingPaymentPromptCount: Int = 0,
+    onTogglePaymentPrompts: (Boolean) -> Unit = {},
+    onOpenNotificationAccessSettings: () -> Unit = {},
+    onOpenAppInfoSettings: () -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onTogglePaymentPromptPackage: (String, Boolean) -> Unit = { _, _ -> },
+    onAddPaymentPromptPackage: (String) -> Unit = {},
+    onSendTestPaymentPrompt: () -> Unit = {},
+    onPastePaymentAlert: (String) -> Unit = {}
 ) {
     var activeTab by remember(initialTabSettings) {
         mutableStateOf(if (initialTabSettings) MoreSheetTab.SETTINGS else MoreSheetTab.MENU)
@@ -228,6 +242,23 @@ fun MoreMenuSheetContent(
                         onSelectRelockTimeout = onSelectRelockTimeout,
                         onLockNow = onLockNow,
                         onOpenDeviceSecuritySettings = onOpenDeviceSecuritySettings
+                    )
+
+                    PaymentPromptsSettingsSection(
+                        enabled = paymentPromptsEnabled,
+                        notificationAccessEnabled = notificationAccessEnabled,
+                        hasNotificationPermission = hasNotificationPermission,
+                        enabledPackages = paymentPromptPackages,
+                        observedPackages = observedPaymentPromptPackages,
+                        pendingCount = pendingPaymentPromptCount,
+                        onToggleEnabled = onTogglePaymentPrompts,
+                        onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
+                        onOpenAppInfoSettings = onOpenAppInfoSettings,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        onTogglePackageEnabled = onTogglePaymentPromptPackage,
+                        onAddPackage = onAddPaymentPromptPackage,
+                        onSendTestPrompt = onSendTestPaymentPrompt,
+                        onPastePaymentAlert = onPastePaymentAlert
                     )
 
                     if (isConnected) {
