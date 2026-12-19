@@ -267,4 +267,94 @@ class PaymentPromptQueueTest {
         assertEquals(PaymentPromptStatus.RECORDED, prompt.status)
         assertNull(coordinator.tryBeginRecord(prompt))
     }
+
+    @Test
+    fun samsungAndGoogleWalletMergeIntoOnePromptWithMerchantFullCardNameAndLast4InBothArrivalOrders() {
+        val samsungParsed = com.example.domain.PaymentNotificationParser.parse(
+            title = "American Express Cobalt® Card",
+            text = "COFFEE SHOP INC $12.34",
+            packageName = com.example.domain.PaymentNotificationParser.PKG_SAMSUNG_PAY
+        ) as com.example.domain.PaymentParseOutcome.Parsed
+
+        val googleParsed = com.example.domain.PaymentNotificationParser.parse(
+            title = "COFFEE SHOP INC",
+            text = "$12.34 with American Express Cobalt® Card ••1234",
+            packageName = com.example.domain.PaymentNotificationParser.PKG_GOOGLE_WALLET
+        ) as com.example.domain.PaymentParseOutcome.Parsed
+
+        val samsungPrompt = PendingPaymentPrompt(
+            id = "uuid-samsung",
+            sourcePackage = com.example.domain.PaymentNotificationParser.PKG_SAMSUNG_PAY,
+            notificationKey = "spay-key-1",
+            arrivedAtMillis = t0,
+            amount = samsungParsed.amount,
+            merchant = samsungParsed.merchant,
+            cardHint = samsungParsed.cardHint,
+            cardLast4 = samsungParsed.cardLast4,
+            rawText = samsungParsed.rawText,
+            isIncomplete = samsungParsed.isIncomplete
+        )
+        val googlePrompt = PendingPaymentPrompt(
+            id = "uuid-google",
+            sourcePackage = com.example.domain.PaymentNotificationParser.PKG_GOOGLE_WALLET,
+            notificationKey = "gwallet-key-1",
+            arrivedAtMillis = t0 + 5_000L,
+            amount = googleParsed.amount,
+            merchant = googleParsed.merchant,
+            cardHint = googleParsed.cardHint,
+            cardLast4 = googleParsed.cardLast4,
+            rawText = googleParsed.rawText,
+            isIncomplete = googleParsed.isIncomplete
+        )
+
+        // Order A: Samsung arrives first, Google arrives 5s later
+        val s1 = PaymentPromptQueueEngine.ingest(emptyList(), samsungPrompt, nowMillis = t0)
+        val s2 = PaymentPromptQueueEngine.ingest(s1.updatedItems, googlePrompt, nowMillis = t0 + 5_000L)
+        assertEquals(1, s2.updatedItems.size)
+        assertTrue(s2.mergedIntoExisting)
+        assertFalse(s2.shouldNotify)
+        assertTrue(s2.shouldSilentlyUpdateNotification)
+        val mergedA = s2.updatedItems.single()
+        assertEquals(12.34, mergedA.amount!!, 0.001)
+        assertEquals("COFFEE SHOP INC", mergedA.merchant)
+        assertEquals("American Express Cobalt •••• 1234", mergedA.cardHint)
+        assertEquals("1234", mergedA.cardLast4)
+
+        // Order B: Google arrives first, Samsung arrives 5s later
+        val g1 = PaymentPromptQueueEngine.ingest(emptyList(), googlePrompt.copy(arrivedAtMillis = t0), nowMillis = t0)
+        val g2 = PaymentPromptQueueEngine.ingest(g1.updatedItems, samsungPrompt.copy(arrivedAtMillis = t0 + 5_000L), nowMillis = t0 + 5_000L)
+        assertEquals(1, g2.updatedItems.size)
+        assertTrue(g2.mergedIntoExisting)
+        assertFalse(g2.shouldNotify)
+        val mergedB = g2.updatedItems.single()
+        assertEquals(12.34, mergedB.amount!!, 0.001)
+        assertEquals("COFFEE SHOP INC", mergedB.merchant)
+        assertEquals("American Express Cobalt •••• 1234", mergedB.cardHint)
+        assertEquals("1234", mergedB.cardLast4)
+
+        // Order C: Generic last4-only card arrives first, Samsung full card name arrives second
+        val genericLast4Prompt = PendingPaymentPrompt(
+            id = "uuid-bank-last4",
+            sourcePackage = "com.example.bank",
+            notificationKey = "bank-key-1",
+            arrivedAtMillis = t0,
+            amount = 12.34,
+            merchant = null,
+            cardHint = "Card •••• 1234",
+            cardLast4 = "1234",
+            rawText = "$12.34 on Card •••• 1234",
+            isIncomplete = true
+        )
+        val b1 = PaymentPromptQueueEngine.ingest(emptyList(), genericLast4Prompt, nowMillis = t0)
+        val b2 = PaymentPromptQueueEngine.ingest(b1.updatedItems, samsungPrompt.copy(arrivedAtMillis = t0 + 10_000L), nowMillis = t0 + 10_000L)
+        assertEquals(1, b2.updatedItems.size)
+        assertTrue(b2.mergedIntoExisting)
+        assertFalse(b2.shouldNotify)
+        assertTrue(b2.shouldSilentlyUpdateNotification)
+        val mergedC = b2.updatedItems.single()
+        assertEquals("COFFEE SHOP INC", mergedC.merchant)
+        assertEquals("American Express Cobalt •••• 1234", mergedC.cardHint)
+        assertEquals("1234", mergedC.cardLast4)
+        assertFalse(mergedC.isIncomplete)
+    }
 }

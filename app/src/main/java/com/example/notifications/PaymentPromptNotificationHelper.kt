@@ -71,7 +71,10 @@ class PaymentPromptNotificationHelper(private val context: Context) {
         return parts.joinToString(" · ")
     }
 
-    fun postPromptNotification(prompt: PendingPaymentPrompt): Boolean {
+    fun postPromptNotification(
+        prompt: PendingPaymentPrompt,
+        silentUpdate: Boolean = false
+    ): Boolean {
         if (!hasNotificationPermission()) return false
         ensureChannel()
 
@@ -118,6 +121,8 @@ class PaymentPromptNotificationHelper(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicNotification)
+            .setOnlyAlertOnce(true)
+            .setSilent(silentUpdate)
             .setAutoCancel(true)
             .setContentIntent(recordPendingIntent)
             .addAction(0, context.getString(R.string.action_record), recordPendingIntent)

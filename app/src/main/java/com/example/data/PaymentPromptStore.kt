@@ -39,7 +39,8 @@ data class PaymentPromptIngestResult(
     val resultingPrompt: PendingPaymentPrompt?,
     val shouldNotify: Boolean,
     val mergedIntoExisting: Boolean = false,
-    val ignoredAsUpdate: Boolean = false
+    val ignoredAsUpdate: Boolean = false,
+    val shouldSilentlyUpdateNotification: Boolean = false
 )
 
 /**
@@ -90,7 +91,8 @@ object PaymentPromptQueueEngine {
                     updatedItems = updated,
                     resultingPrompt = merged,
                     shouldNotify = false,
-                    ignoredAsUpdate = true
+                    ignoredAsUpdate = true,
+                    shouldSilentlyUpdateNotification = existing.status == PaymentPromptStatus.PENDING && merged != existing
                 )
             }
         }
@@ -116,7 +118,8 @@ object PaymentPromptQueueEngine {
                     updatedItems = updated,
                     resultingPrompt = merged,
                     shouldNotify = false,
-                    mergedIntoExisting = true
+                    mergedIntoExisting = true,
+                    shouldSilentlyUpdateNotification = existing.status == PaymentPromptStatus.PENDING && merged != existing
                 )
             }
         }
@@ -165,12 +168,21 @@ object PaymentPromptQueueEngine {
         val mergedAmount = existing.amount ?: candidate.amount
         val mergedForeign = existing.originalForeignAmount?.takeIf { it.isNotBlank() }
             ?: candidate.originalForeignAmount?.takeIf { it.isNotBlank() }
-        val mergedMerchant = existing.merchant?.takeIf { it.isNotBlank() }
-            ?: candidate.merchant?.takeIf { it.isNotBlank() }
-        val mergedCardHint = existing.cardHint?.takeIf { it.isNotBlank() }
+        val mergedMerchant = existing.merchant?.trim()?.takeIf { it.isNotEmpty() }
+            ?: candidate.merchant?.trim()?.takeIf { it.isNotEmpty() }
+        val mergedCardLast4 = existing.cardLast4?.trim()?.takeIf { it.isNotEmpty() }
+            ?: candidate.cardLast4?.trim()?.takeIf { it.isNotEmpty() }
+        val existingCardName = PaymentNotificationParser.extractDisplayCardName(existing.cardHint)
+        val candidateCardName = PaymentNotificationParser.extractDisplayCardName(candidate.cardHint)
+        val bestCardName = when {
+            existingCardName == null -> candidateCardName
+            candidateCardName == null -> existingCardName
+            candidateCardName.length > existingCardName.length -> candidateCardName
+            else -> existingCardName
+        }
+        val mergedCardHint = PaymentNotificationParser.formatCombinedCardHint(bestCardName, mergedCardLast4)
+            ?: existing.cardHint?.takeIf { it.isNotBlank() }
             ?: candidate.cardHint?.takeIf { it.isNotBlank() }
-        val mergedCardLast4 = existing.cardLast4?.takeIf { it.isNotBlank() }
-            ?: candidate.cardLast4?.takeIf { it.isNotBlank() }
         val mergedRaw = if (candidate.rawText.length > existing.rawText.length) {
             candidate.rawText
         } else {
@@ -351,14 +363,12 @@ class PaymentPromptStore private constructor(context: Context) {
         val cleanAccountId = accountId.trim()
         if (cleanAccountId.isEmpty()) return
         val current = loadStateLocked()
-        val next = current.cardMappings.toMutableMap()
-        PaymentNotificationParser.normalizeCardKey(cardHint, cardLast4)?.let { next[it] = cleanAccountId }
-        cardLast4?.trim()?.takeIf { it.length == 4 && it.all(Char::isDigit) }?.let {
-            next["last4:$it"] = cleanAccountId
-        }
-        cardHint?.trim()?.lowercase()?.replace(Regex("""\s+"""), " ")?.takeIf { it.isNotEmpty() }?.let {
-            next["hint:$it"] = cleanAccountId
-        }
+        val next = PaymentNotificationParser.updateRememberedCardMappings(
+            existingMappings = current.cardMappings,
+            cardHint = cardHint,
+            cardLast4 = cardLast4,
+            accountId = cleanAccountId
+        )
         saveStateLocked(current.copy(cardMappings = next))
     }
 

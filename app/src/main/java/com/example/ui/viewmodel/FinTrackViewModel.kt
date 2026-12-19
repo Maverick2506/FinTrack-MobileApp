@@ -2897,7 +2897,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             title = "Tim Hortons",
             text = "CA$12.50 with Visa •••• 1234",
             bigText = null,
-            subText = "Google Wallet"
+            subText = "Google Wallet",
+            packageName = PaymentPromptStore.SOURCE_TEST_PROMPT
         ) as? PaymentParseOutcome.Parsed ?: return null
 
         val result = paymentPromptStore.ingestParsed(
@@ -2928,7 +2929,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val outcome = PaymentNotificationParser.parse(
             title = title,
             text = body,
-            bigText = rawText
+            bigText = rawText,
+            packageName = sourcePackage
         )
         return when (outcome) {
             is PaymentParseOutcome.Ignored -> {
@@ -2943,8 +2945,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     arrivedAtMillis = System.currentTimeMillis()
                 )
                 val prompt = ingest.resultingPrompt
-                if (prompt != null && ingest.shouldNotify && paymentPromptStore.snapshot().enabled) {
-                    paymentPromptNotifier.postPromptNotification(prompt)
+                if (prompt != null && paymentPromptStore.snapshot().enabled) {
+                    if (ingest.shouldNotify) {
+                        paymentPromptNotifier.postPromptNotification(prompt, silentUpdate = false)
+                    } else if (ingest.shouldSilentlyUpdateNotification) {
+                        paymentPromptNotifier.postPromptNotification(prompt, silentUpdate = true)
+                    }
                 }
                 if (prompt != null) {
                     notify("Payment prompt ready to review")

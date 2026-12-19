@@ -141,8 +141,12 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                     arrivedAtMillis = arrivedAtMillis
                 )
                 val prompt = ingest.resultingPrompt
-                if (ingest.shouldNotify && prompt != null) {
-                    PaymentPromptNotificationHelper(applicationContext).postPromptNotification(prompt)
+                if (prompt != null) {
+                    if (ingest.shouldNotify) {
+                        PaymentPromptNotificationHelper(applicationContext).postPromptNotification(prompt, silentUpdate = false)
+                    } else if (ingest.shouldSilentlyUpdateNotification) {
+                        PaymentPromptNotificationHelper(applicationContext).postPromptNotification(prompt, silentUpdate = true)
+                    }
                 }
             }
         )

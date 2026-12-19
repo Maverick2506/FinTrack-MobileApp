@@ -260,4 +260,238 @@ class PaymentNotificationParserTest {
         val deletedIgnored = PaymentNotificationParser.findPossibleDuplicateTransaction(9.99, "2026-12-18", existing)
         assertNull(deletedIgnored)
     }
+
+    @Test
+    fun parsesExactGoogleWalletAndSamsungWalletOppositeLayouts() {
+        val google = PaymentNotificationParser.parse(
+            title = "COFFEE SHOP INC",
+            text = "$12.34 with American Express Cobalt® Card ••1234",
+            packageName = PaymentNotificationParser.PKG_GOOGLE_WALLET
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(12.34, google.amount!!, 0.001)
+        assertEquals("COFFEE SHOP INC", google.merchant)
+        assertEquals("American Express Cobalt •••• 1234", google.cardHint)
+        assertEquals("1234", google.cardLast4)
+        assertFalse(google.isIncomplete)
+
+        val samsung = PaymentNotificationParser.parse(
+            title = "American Express Cobalt® Card",
+            text = "COFFEE SHOP INC $12.34",
+            packageName = PaymentNotificationParser.PKG_SAMSUNG_PAY
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(12.34, samsung.amount!!, 0.001)
+        assertEquals("COFFEE SHOP INC", samsung.merchant)
+        assertEquals("American Express Cobalt", samsung.cardHint)
+        assertNull(samsung.cardLast4)
+        assertFalse(samsung.isIncomplete)
+
+        // Other app with clearly card-named title and merchant + amount in text
+        val otherApp = PaymentNotificationParser.parse(
+            title = "American Express Cobalt® Card",
+            text = "COFFEE SHOP INC $12.34",
+            packageName = "com.americanexpress.android.acctsvcs.ca"
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(12.34, otherApp.amount!!, 0.001)
+        assertEquals("COFFEE SHOP INC", otherApp.merchant)
+        assertEquals("American Express Cobalt", otherApp.cardHint)
+
+        // When no merchant can be found, leave merchant empty — never use the card name
+        val noMerchant = PaymentNotificationParser.parse(
+            title = "American Express Cobalt® Card",
+            text = "$12.34",
+            packageName = PaymentNotificationParser.PKG_SAMSUNG_PAY
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(12.34, noMerchant.amount!!, 0.001)
+        assertNull(noMerchant.merchant)
+        assertEquals("American Express Cobalt", noMerchant.cardHint)
+        assertTrue(noMerchant.isIncomplete)
+    }
+
+    @Test
+    fun shopsNamedCardKingdomAndTdCoffeeStayMerchant() {
+        val cardKingdomGoogle = PaymentNotificationParser.parse(
+            title = "Card Kingdom",
+            text = "$42.50 with Visa ••1234",
+            packageName = PaymentNotificationParser.PKG_GOOGLE_WALLET
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(42.50, cardKingdomGoogle.amount!!, 0.001)
+        assertEquals("Card Kingdom", cardKingdomGoogle.merchant)
+        assertEquals("Visa •••• 1234", cardKingdomGoogle.cardHint)
+        assertEquals("1234", cardKingdomGoogle.cardLast4)
+
+        val cardKingdomOther = PaymentNotificationParser.parse(
+            title = "Card Kingdom",
+            text = "$42.50",
+            packageName = "com.example.bank"
+        ) as PaymentParseOutcome.Parsed
+        assertEquals("Card Kingdom", cardKingdomOther.merchant)
+        assertNull(cardKingdomOther.cardHint)
+
+        val tdCoffeeGoogle = PaymentNotificationParser.parse(
+            title = "TD Coffee",
+            text = "$5.75 with American Express Cobalt® Card ••1234",
+            packageName = PaymentNotificationParser.PKG_GOOGLE_WALLET
+        ) as PaymentParseOutcome.Parsed
+        assertEquals(5.75, tdCoffeeGoogle.amount!!, 0.001)
+        assertEquals("TD Coffee", tdCoffeeGoogle.merchant)
+        assertEquals("American Express Cobalt •••• 1234", tdCoffeeGoogle.cardHint)
+        assertEquals("1234", tdCoffeeGoogle.cardLast4)
+
+        val tdCoffeeSentence = PaymentNotificationParser.parse(
+            title = "Payment alert",
+            text = "You paid $5.75 at TD Coffee with Visa •••• 1234",
+            packageName = "com.example.bank"
+        ) as PaymentParseOutcome.Parsed
+        assertEquals("TD Coffee", tdCoffeeSentence.merchant)
+        assertEquals("Visa •••• 1234", tdCoffeeSentence.cardHint)
+        assertEquals("1234", tdCoffeeSentence.cardLast4)
+
+        val tdCoffeeNoCard = PaymentNotificationParser.parse(
+            title = "TD Coffee",
+            text = "$5.75",
+            packageName = "com.example.bank"
+        ) as PaymentParseOutcome.Parsed
+        assertEquals("TD Coffee", tdCoffeeNoCard.merchant)
+        assertNull(tdCoffeeNoCard.cardHint)
+    }
+
+    @Test
+    fun rememberedCardMatchesAcrossBothWalletsInEitherOrderAndPreservesLegacyChoices() {
+        val cards = listOf(
+            CreditCard(id = "card-cobalt", name = "My Daily Rewards", currentBalance = 0.0, creditLimit = 5000.0),
+            CreditCard(id = "card-other", name = "Backup Card", currentBalance = 0.0, creditLimit = 3000.0)
+        )
+
+        // 1. Saved from Google Wallet (with last4) -> matches Samsung Wallet (without last4)
+        val savedFromGoogle = PaymentNotificationParser.updateRememberedCardMappings(
+            existingMappings = emptyMap(),
+            cardHint = "American Express Cobalt •••• 1234",
+            cardLast4 = "1234",
+            accountId = "card-cobalt"
+        )
+        assertEquals(
+            "card-cobalt",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt",
+                cardLast4 = null,
+                creditCards = cards,
+                rememberedMappings = savedFromGoogle
+            )
+        )
+        assertEquals(
+            "card-cobalt",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "Card •••• 1234",
+                cardLast4 = "1234",
+                creditCards = cards,
+                rememberedMappings = savedFromGoogle
+            )
+        )
+
+        // 2. Saved from Samsung Wallet (without last4) -> matches Google Wallet (with last4)
+        val savedFromSamsung = PaymentNotificationParser.updateRememberedCardMappings(
+            existingMappings = emptyMap(),
+            cardHint = "American Express Cobalt",
+            cardLast4 = null,
+            accountId = "card-cobalt"
+        )
+        assertEquals(
+            "card-cobalt",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt •••• 1234",
+                cardLast4 = "1234",
+                creditCards = cards,
+                rememberedMappings = savedFromSamsung
+            )
+        )
+
+        // 3. Legacy saved choice (with ® and "Card") still matches both wallets
+        val legacyMappings = mapOf(
+            "hint:american express cobalt® card" to "card-cobalt"
+        )
+        assertEquals(
+            "card-cobalt",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt",
+                cardLast4 = null,
+                creditCards = cards,
+                rememberedMappings = legacyMappings
+            )
+        )
+        assertEquals(
+            "card-cobalt",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt •••• 1234",
+                cardLast4 = "1234",
+                creditCards = cards,
+                rememberedMappings = legacyMappings
+            )
+        )
+    }
+
+    @Test
+    fun twoDifferentAmexCardsNeverGuessWhenAmbiguousAndTreatAmexSameAsAmericanExpress() {
+        val twoCobaltCards = listOf(
+            CreditCard(id = "amex-1", name = "Amex Cobalt 1234", currentBalance = 0.0, creditLimit = 5000.0),
+            CreditCard(id = "amex-2", name = "Amex Cobalt 5678", currentBalance = 0.0, creditLimit = 5000.0)
+        )
+
+        // Unremembered: two cards match name without last4 -> do NOT guess
+        assertNull(
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt",
+                cardLast4 = null,
+                creditCards = twoCobaltCards,
+                rememberedMappings = emptyMap()
+            )
+        )
+        // With last4 -> matches the exact card
+        assertEquals(
+            "amex-2",
+            PaymentNotificationParser.matchCardAccountId(
+                cardHint = "American Express Cobalt •••• 5678",
+                cardLast4 = "5678",
+                creditCards = twoCobaltCards,
+                rememberedMappings = emptyMap()
+            )
+        )
+
+        // Remembered under two different cards for the same cleaned name -> last4 still works, name alone never guesses
+        var mappings = PaymentNotificationParser.updateRememberedCardMappings(
+            existingMappings = emptyMap(),
+            cardHint = "American Express Cobalt •••• 1234",
+            cardLast4 = "1234",
+            accountId = "amex-1"
+        )
+        mappings = PaymentNotificationParser.updateRememberedCardMappings(
+            existingMappings = mappings,
+            cardHint = "American Express Cobalt •••• 5678",
+            cardLast4 = "5678",
+            accountId = "amex-2"
+        )
+        assertEquals(
+            "amex-1",
+            PaymentNotificationParser.matchCardAccountId("American Express Cobalt •••• 1234", "1234", twoCobaltCards, mappings)
+        )
+        assertEquals(
+            "amex-2",
+            PaymentNotificationParser.matchCardAccountId("American Express Cobalt •••• 5678", "5678", twoCobaltCards, mappings)
+        )
+        assertNull(
+            PaymentNotificationParser.matchCardAccountId("American Express Cobalt", null, twoCobaltCards, mappings)
+        )
+
+        // Two different Amex products: "Amex" == "American Express", exact product matches uniquely, generic "American Express" does not guess
+        val twoAmexProducts = listOf(
+            CreditCard(id = "amex-cobalt", name = "Amex Cobalt", currentBalance = 0.0, creditLimit = 8000.0),
+            CreditCard(id = "amex-gold", name = "Amex Gold", currentBalance = 0.0, creditLimit = 10000.0)
+        )
+        assertEquals(
+            "amex-cobalt",
+            PaymentNotificationParser.matchCardAccountId("American Express Cobalt® Card", null, twoAmexProducts, emptyMap())
+        )
+        assertNull(
+            PaymentNotificationParser.matchCardAccountId("American Express", null, twoAmexProducts, emptyMap())
+        )
+    }
 }
