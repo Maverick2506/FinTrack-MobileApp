@@ -13,11 +13,13 @@ import androidx.fragment.app.FragmentActivity
 import com.example.notifications.PaymentPromptNotificationHelper
 import com.example.ui.FinTrackApp
 import com.example.ui.theme.FinTrackTheme
+import com.example.widget.WidgetIntents
 
 class MainActivity : FragmentActivity() {
 
     private var pendingRecordPromptId by mutableStateOf<String?>(null)
     private var pendingSharedPaymentText by mutableStateOf<String?>(null)
+    private var pendingWidgetDestination by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,7 +34,9 @@ class MainActivity : FragmentActivity() {
                     launchRecordPromptId = pendingRecordPromptId,
                     onConsumedRecordPromptId = { pendingRecordPromptId = null },
                     launchSharedPaymentText = pendingSharedPaymentText,
-                    onConsumedSharedPaymentText = { pendingSharedPaymentText = null }
+                    onConsumedSharedPaymentText = { pendingSharedPaymentText = null },
+                    launchWidgetDestination = pendingWidgetDestination,
+                    onConsumedWidgetDestination = { pendingWidgetDestination = null }
                 )
             }
         }
@@ -46,6 +50,14 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val widgetDest = intent.getStringExtra(WidgetIntents.EXTRA_WIDGET_DESTINATION)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (widgetDest != null) {
+            pendingWidgetDestination = WidgetIntents.normalizeDestination(widgetDest)
+            intent.removeExtra(WidgetIntents.EXTRA_WIDGET_DESTINATION)
+            return
+        }
         val promptId = intent.getStringExtra(PaymentPromptNotificationHelper.EXTRA_RECORD_PAYMENT_PROMPT_ID)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }

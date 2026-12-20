@@ -64,6 +64,12 @@ import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import com.example.ui.components.PaymentPromptEditorContext
 import com.example.ui.components.TransactionFormSubmission
+import com.example.widget.WidgetRefreshWorker
+import com.example.widget.WidgetSnapshot
+import com.example.widget.WidgetSnapshotMapper
+import com.example.widget.WidgetSnapshotStore
+import com.example.widget.WidgetStatus
+import com.example.widget.WidgetUpdater
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -151,6 +157,7 @@ data class FinTrackUiState(
     val totalActiveDebt: Double = 0.0,
     val totalCardBalances: Double = 0.0,
     val netWorth: Double = 0.0,
+    val dashboardNetBalance: Double? = null,
     val forecast: CashForecast = ForecastEngine.compute(FinTrackSettings(), emptyList()),
     val budgetAlerts: List<BudgetAlert> = emptyList(),
     val visibleBudgetAlerts: List<BudgetAlert> = emptyList(),
@@ -178,6 +185,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private val paymentPromptStore = PaymentPromptStore.getInstance(application.applicationContext)
     private val paymentPromptNotifier = PaymentPromptNotificationHelper(application.applicationContext)
     private val paymentPromptCoordinator = PaymentPromptRecordCoordinator()
+    private val widgetSnapshotStore = WidgetSnapshotStore.getInstance(application.applicationContext)
+    val widgetHideAmounts: StateFlow<Boolean> = widgetSnapshotStore.hideAmounts
     val paymentPromptState: StateFlow<PaymentPromptStoreSnapshot> = paymentPromptStore.state
     private val _notificationAccessEnabled = MutableStateFlow(
         PaymentNotificationListenerService.isNotificationAccessEnabled(application.applicationContext)
@@ -342,6 +351,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             }
         }
         paymentPromptStore.reloadFromDisk()
+        widgetSnapshotStore.isHideAmountsEnabled()
         _hasNotificationPermission.value = notificationHelper.hasNotificationPermission()
         _notificationAccessEnabled.value =
             PaymentNotificationListenerService.isNotificationAccessEnabled(getApplication())
@@ -470,10 +480,37 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             }
         }
         if (initialMode == AuthMode.CONNECTED) {
+            WidgetRefreshWorker.schedulePeriodic(getApplication())
             syncFromBackend(silent = true)
             checkHealthQuietly()
             loadPayeesIfNeeded()
         }
+    }
+
+    fun setWidgetHideAmounts(enabled: Boolean) {
+        widgetSnapshotStore.setHideAmountsEnabled(enabled)
+        viewModelScope.launch {
+            WidgetUpdater.updateAllWidgets(getApplication())
+        }
+    }
+
+    fun refreshWidgetHideAmountsStatus() {
+        widgetSnapshotStore.isHideAmountsEnabled()
+    }
+
+    private suspend fun saveWidgetSnapshotAndRefreshWidgets(
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        if (!isConnected()) return
+        val snap = repository.snapshot.value
+        val widgetSnapshot = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = snap,
+            serverForecast = _serverParityState.value.serverForecast,
+            updatedAtEpochMillis = updatedAtMillis,
+            checkingAvailable = snap.hasDashboardChecking
+        )
+        widgetSnapshotStore.saveSnapshot(widgetSnapshot)
+        WidgetUpdater.updateAllWidgets(getApplication())
     }
 
     override fun onCleared() {
@@ -601,6 +638,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         payeesLoadedForSession = false
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
+        widgetSnapshotStore.saveSnapshot(WidgetSnapshot(status = WidgetStatus.SESSION_EXPIRED))
+        WidgetRefreshWorker.cancelAll(getApplication())
+        viewModelScope.launch {
+            WidgetUpdater.updateAllWidgets(getApplication())
+        }
         _connectionState.update {
             it.copy(
                 authMode = AuthMode.NEEDS_LOGIN,
@@ -694,6 +736,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                             authError = null
                         )
                     }
+                    WidgetRefreshWorker.schedulePeriodic(getApplication())
                     checkHealthQuietly()
                     loadPayeesIfNeeded()
                     syncFromBackend(silent = false)
@@ -739,6 +782,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         clearPendingQueueOnSignOut()
         payeesLoadedForSession = false
         backend.signOutLocal()
+        widgetSnapshotStore.clearSnapshot()
+        WidgetRefreshWorker.cancelAll(getApplication())
+        viewModelScope.launch {
+            WidgetUpdater.updateAllWidgets(getApplication())
+        }
         _advisorState.value = AdvisorUiState()
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
@@ -759,6 +807,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess {
                     clearPendingQueueOnSignOut()
                     payeesLoadedForSession = false
+                    widgetSnapshotStore.clearSnapshot()
+                    WidgetRefreshWorker.cancelAll(getApplication())
+                    WidgetUpdater.updateAllWidgets(getApplication())
                     _advisorState.value = AdvisorUiState()
                     _serverParityState.value = ServerParityState()
                     _monthReportState.value = MonthReportUiState()
@@ -794,7 +845,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private suspend fun refreshServerParityData(includeSettingsAndUsage: Boolean) {
+    private suspend fun refreshServerParityData(
+        includeSettingsAndUsage: Boolean,
+        updateWidgetsOnFinish: Boolean = true
+    ) {
         if (!isConnected()) return
         val snap = repository.snapshot.value
         coroutineScope {
@@ -848,6 +902,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                     reviewTransactions = reviewRes?.getOrElse { current.reviewTransactions }
                         ?: current.reviewTransactions
                 )
+            }
+            if (updateWidgetsOnFinish) {
+                saveWidgetSnapshotAndRefreshWidgets()
             }
         }
     }
@@ -1009,7 +1066,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                         .onFailure {
-                            refreshServerParityData(includeSettingsAndUsage = false)
+                            refreshServerParityData(
+                                includeSettingsAndUsage = false,
+                                updateWidgetsOnFinish = false
+                            )
                             _connectionState.update { s -> s.copy(isSyncing = false) }
                         }
                     notify(successMessage, undoTxId = undoTxId, undoTxIds = undoTxIds)
@@ -1227,6 +1287,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             totalActiveDebt = totalDebt,
             totalCardBalances = totalCards,
             netWorth = netWorth,
+            dashboardNetBalance = if (isSignedIn) snapshot.dashboardNetBalance else null,
             forecast = forecast,
             budgetAlerts = budgetAlerts,
             visibleBudgetAlerts = visibleAlerts,
@@ -1544,7 +1605,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                     .onFailure {
-                        refreshServerParityData(includeSettingsAndUsage = false)
+                        refreshServerParityData(
+                            includeSettingsAndUsage = false,
+                            updateWidgetsOnFinish = false
+                        )
                         _connectionState.update { s -> s.copy(isSyncing = false) }
                     }
                 if (splitFailure != null) {
@@ -1720,7 +1784,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                         .onFailure {
-                            refreshServerParityData(includeSettingsAndUsage = false)
+                            refreshServerParityData(
+                                includeSettingsAndUsage = false,
+                                updateWidgetsOnFinish = false
+                            )
                             _connectionState.update { s -> s.copy(isSyncing = false) }
                         }
                     notify(fundResult.formatSnackbarMessage("Marked as paid"))
@@ -2338,7 +2405,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                             }
                         }
                         .onFailure {
-                            refreshServerParityData(includeSettingsAndUsage = false)
+                            refreshServerParityData(
+                                includeSettingsAndUsage = false,
+                                updateWidgetsOnFinish = false
+                            )
                             _connectionState.update { s -> s.copy(isSyncing = false) }
                         }
                     val message = if (fundResult.hasFundMoves) {

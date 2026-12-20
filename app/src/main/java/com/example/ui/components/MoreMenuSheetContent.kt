@@ -56,10 +56,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.ObservedAppRecord
 import com.example.data.model.AppThemePreset
 import com.example.data.remote.AiUsageStatus
@@ -140,7 +142,9 @@ fun MoreMenuSheetContent(
     onAddPaymentPromptPackage: (String) -> Unit = {},
     onClearDisabledObservedPaymentPromptApps: () -> Unit = {},
     onSendTestPaymentPrompt: () -> Unit = {},
-    onPastePaymentAlert: (String) -> Unit = {}
+    onPastePaymentAlert: (String) -> Unit = {},
+    widgetHideAmounts: Boolean = false,
+    onToggleWidgetHideAmounts: (Boolean) -> Unit = {}
 ) {
     var activeTab by remember(initialTabSettings) {
         mutableStateOf(if (initialTabSettings) MoreSheetTab.SETTINGS else MoreSheetTab.MENU)
@@ -246,6 +250,11 @@ fun MoreMenuSheetContent(
                         onOpenDeviceSecuritySettings = onOpenDeviceSecuritySettings
                     )
 
+                    WidgetPrivacySettingsSection(
+                        hideAmounts = widgetHideAmounts,
+                        onToggleHideAmounts = onToggleWidgetHideAmounts
+                    )
+
                     PaymentPromptsSettingsSection(
                         enabled = paymentPromptsEnabled,
                         notificationAccessEnabled = notificationAccessEnabled,
@@ -316,6 +325,62 @@ fun MoreMenuSheetContent(
                 onUpdateForecastBuffer(newBuffer)
             }
         )
+    }
+}
+
+@Composable
+private fun WidgetPrivacySettingsSection(
+    hideAmounts: Boolean,
+    onToggleHideAmounts: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Home screen widgets",
+            style = MaterialTheme.typography.titleSmall,
+            color = Zinc400,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, GlassBorder, RoundedCornerShape(14.dp)),
+            color = Zinc900,
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_widget_hide_amounts_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Zinc100
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_widget_hide_amounts_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc400
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = hideAmounts,
+                    onCheckedChange = onToggleHideAmounts,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Zinc950,
+                        checkedTrackColor = Emerald400,
+                        uncheckedThumbColor = Zinc400,
+                        uncheckedTrackColor = Zinc800
+                    ),
+                    modifier = Modifier.testTag("settings_widget_hide_amounts_switch")
+                )
+            }
+        }
     }
 }
 

@@ -2,4 +2,5 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="fintrack_backend_auth_v1.xml" />
     <exclude domain="sharedpref" path="fintrack_payment_prompts_v1.xml" />
+    <exclude domain="sharedpref" path="fintrack_widget_snapshot_v1.xml" />
 </full-backup-content>

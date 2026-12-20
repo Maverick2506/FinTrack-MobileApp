@@ -297,5 +297,7 @@ data class FinTrackSnapshot(
     val savingsGoals: List<SavingsGoal> = emptyList(),
     val budgets: List<CategoryBudget> = emptyList(),
     val rules: List<CategoryRule> = emptyList(),
-    val settings: FinTrackSettings = FinTrackSettings()
+    val settings: FinTrackSettings = FinTrackSettings(),
+    val dashboardNetBalance: Double? = null,
+    val hasDashboardChecking: Boolean = true
 )

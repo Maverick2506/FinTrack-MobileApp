@@ -1560,4 +1560,45 @@ class FinTrackBackendSyncTest {
         assertEquals(100.0, created.baseAmount!!, 0.001)
         assertEquals(100.0, created.amount, 0.001)
     }
+
+    @Test
+    fun fetchFullSnapshot_populatesDashboardNetBalanceFromMonthlySummaryForCurrentMonth() = runTest {
+        var requestedYear: Int? = null
+        var requestedMonth: Int? = null
+        val api = object : StubApiService() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto {
+                requestedYear = year
+                requestedMonth = month
+                return DashboardResponseDto(
+                    monthlySummary = MonthlySummaryDto(
+                        previousMonthNetFlow = 520.00,
+                        netFlow = -720.45
+                    ),
+                    checkingAccount = CheckingAccountDto(currentBalance = 4321.00),
+                    balancesSummary = BalancesSummaryDto(checking = 4321.00, netWorth = 18500.00)
+                )
+            }
+        }
+        val sync = newSync(api)
+        val expectedMonth = com.example.domain.FormatUtils.torontoYearMonth()
+
+        val snapshot = sync.fetchFullSnapshot(FinTrackSnapshot()).getOrThrow()
+
+        assertEquals(expectedMonth.year, requestedYear)
+        assertEquals(expectedMonth.monthValue, requestedMonth)
+        assertEquals(-200.45, snapshot.dashboardNetBalance!!, 0.0001)
+
+        // When monthlySummary is missing, dashboardNetBalance must be null (never 0.0 or netWorth)
+        val missingApi = object : StubApiService() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
+                DashboardResponseDto(
+                    monthlySummary = null,
+                    checkingAccount = CheckingAccountDto(currentBalance = 4321.00),
+                    balancesSummary = BalancesSummaryDto(checking = 4321.00, netWorth = 18500.00)
+                )
+        }
+        val missingSnapshot = newSync(missingApi).fetchFullSnapshot(snapshot).getOrThrow()
+        assertNull(missingSnapshot.dashboardNetBalance)
+    }
 }
+

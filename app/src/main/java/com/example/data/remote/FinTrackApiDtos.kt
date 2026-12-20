@@ -129,8 +129,8 @@ data class DashboardResponseDto(
 data class MonthlySummaryDto(
     @Serializable(with = FlexibleDoubleSerializer::class) val totalIncome: Double = 0.0,
     @Serializable(with = FlexibleDoubleSerializer::class) val totalSpending: Double = 0.0,
-    @Serializable(with = FlexibleDoubleSerializer::class) val netFlow: Double = 0.0,
-    @Serializable(with = FlexibleDoubleSerializer::class) val previousMonthNetFlow: Double = 0.0
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val netFlow: Double? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val previousMonthNetFlow: Double? = null
 )
 
 @Serializable

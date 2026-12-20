@@ -18,6 +18,7 @@ import com.example.data.model.SinkingFundLinkedBill
 import com.example.data.model.SinkingFundMonthlyTransfer
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
+import com.example.domain.FormatUtils
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -141,8 +142,14 @@ class FinTrackBackendSync internal constructor(
             runSuspendCatching {
                 val existingSettings = currentSnapshot.settings
                 val api = apiProvider()
+                val currentMonth = FormatUtils.torontoYearMonth()
                 coroutineScope {
-                    val dashboardDef = async { api.getDashboard() }
+                    val dashboardDef = async {
+                        api.getDashboard(
+                            year = currentMonth.year,
+                            month = currentMonth.monthValue
+                        )
+                    }
                     val ledgerDef = async { api.getLedger(from = "2020-01-01") }
                     val trashDef = async { runSuspendCatching { api.getTrash() }.getOrNull() }
                     val cardsDef = async { api.getCreditCards() }
@@ -186,9 +193,13 @@ class FinTrackBackendSync internal constructor(
                     val trashedTx = trashResult?.map { it.toDomain(isTrashed = true) }
                         ?: currentSnapshot.transactions.filter { it.deletedAt != null }
 
+                    val hasChecking = dashboard.checkingAccount != null || dashboard.balancesSummary != null
                     val checkingBal = dashboard.checkingAccount?.currentBalance
                         ?: dashboard.balancesSummary?.checking
                         ?: 0.0
+                    val dashboardNetBalance = FinTrackParityParsers.computeDashboardNetBalance(
+                        dashboard.monthlySummary
+                    )
 
                     FinTrackSnapshot(
                         transactions = activeTx + trashedTx,
@@ -218,7 +229,9 @@ class FinTrackBackendSync internal constructor(
                             paychequeWantsPercent = existingSettings.paychequeWantsPercent,
                             paychequeSavingsPercent = existingSettings.paychequeSavingsPercent,
                             appTheme = existingSettings.appTheme
-                        )
+                        ),
+                        dashboardNetBalance = dashboardNetBalance,
+                        hasDashboardChecking = hasChecking
                     )
                 }
             }

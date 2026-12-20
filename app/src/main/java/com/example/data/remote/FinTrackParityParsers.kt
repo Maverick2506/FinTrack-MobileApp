@@ -1170,6 +1170,14 @@ object FinTrackParityParsers {
             }
     }
 
+    fun computeDashboardNetBalance(summary: MonthlySummaryDto?): Double? {
+        val previous = summary?.previousMonthNetFlow ?: return null
+        val current = summary.netFlow ?: return null
+        if (!previous.isFinite() || !current.isFinite()) return null
+        val rounded = round((previous + current) * 100.0) / 100.0
+        return if (rounded == 0.0) 0.0 else rounded
+    }
+
     private fun JsonObject.str(vararg keys: String): String? {
         for (k in keys) {
             val v = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()

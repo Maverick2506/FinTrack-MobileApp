@@ -162,6 +162,7 @@ import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
 import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackViewModel
+import com.example.widget.WidgetIntents
 import kotlinx.serialization.Serializable
 
 @Serializable data object OverviewRoute
@@ -232,6 +233,26 @@ internal fun NavController.navigateSecondaryPage(route: Any) {
     }
 }
 
+internal fun NavController.isGraphReady(): Boolean =
+    runCatching { graph }.isSuccess && currentBackStackEntry != null
+
+internal fun NavController.navigateToWidgetDestinationIfReady(destination: String): Boolean {
+    if (!isGraphReady()) return false
+    when (WidgetIntents.normalizeDestination(destination)) {
+        WidgetIntents.DEST_QUICK_ADD -> {
+            navigateTopLevelTab(OverviewRoute)
+            navigateSecondaryPage(QuickAddRoute)
+        }
+        WidgetIntents.DEST_SUBSCRIPTIONS -> {
+            navigateTopLevelTab(OverviewRoute)
+            navigateSecondaryPage(SubscriptionsRoute)
+        }
+        WidgetIntents.DEST_LEDGER -> navigateTopLevelTab(LedgerRoute)
+        else -> navigateTopLevelTab(OverviewRoute)
+    }
+    return true
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FinTrackApp(
@@ -239,13 +260,16 @@ fun FinTrackApp(
     launchRecordPromptId: String? = null,
     onConsumedRecordPromptId: () -> Unit = {},
     launchSharedPaymentText: String? = null,
-    onConsumedSharedPaymentText: () -> Unit = {}
+    onConsumedSharedPaymentText: () -> Unit = {},
+    launchWidgetDestination: String? = null,
+    onConsumedWidgetDestination: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val advisorState by viewModel.advisorState.collectAsStateWithLifecycle()
     val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
     val paymentPromptState by viewModel.paymentPromptState.collectAsStateWithLifecycle()
+    val widgetHideAmounts by viewModel.widgetHideAmounts.collectAsStateWithLifecycle()
     val notificationAccessEnabled by viewModel.notificationAccessEnabled.collectAsStateWithLifecycle()
     val pendingEditSeriesConfirm by viewModel.pendingEditSeriesConfirm.collectAsStateWithLifecycle()
     val pendingPayFromFundConfirm by viewModel.pendingPayFromFundConfirm.collectAsStateWithLifecycle()
@@ -378,6 +402,16 @@ fun FinTrackApp(
         }
     }
 
+    val isNavGraphReady = currentDest != null
+    LaunchedEffect(launchWidgetDestination, isNavGraphReady) {
+        val dest = launchWidgetDestination?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        if (!isNavGraphReady) return@LaunchedEffect
+        if (navController.navigateToWidgetDestinationIfReady(dest)) {
+            showMoreSheet = false
+            onConsumedWidgetDestination()
+        }
+    }
+
     LaunchedEffect(showTxDialog) {
         if (showTxDialog) {
             viewModel.loadPayeesIfNeeded()
@@ -415,6 +449,7 @@ fun FinTrackApp(
     LaunchedEffect(showMoreSheet, connectionState.authMode) {
         if (showMoreSheet) {
             viewModel.refreshNotificationAccessStatus()
+            viewModel.refreshWidgetHideAmountsStatus()
             if (connectionState.authMode == AuthMode.CONNECTED) {
                 viewModel.refreshSettingsParity()
             }
@@ -1032,6 +1067,10 @@ fun FinTrackApp(
                             defaultTxRecurrence = Recurrence.NONE
                             showTxDialog = true
                         }
+                    },
+                    widgetHideAmounts = widgetHideAmounts,
+                    onToggleWidgetHideAmounts = { enabled ->
+                        viewModel.setWidgetHideAmounts(enabled)
                     }
                 )
             }

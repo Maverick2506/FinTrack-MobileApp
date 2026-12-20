@@ -8,6 +8,8 @@
     <string name="action_quick_add">Quick</string>
     <string name="action_add_transaction">Add Transaction</string>
     <string name="label_safe_to_spend">Safe to Spend</string>
+    <string name="label_net_balance">Net balance</string>
+    <string name="caption_net_balance_formula">Last month + this month</string>
     <string name="label_net_worth">Net Worth</string>
     <string name="label_total_savings">Total Savings</string>
     <string name="label_active_debt">Active Debt</string>
@@ -44,4 +46,12 @@
     <string name="action_record">Record</string>
     <string name="action_ignore">Ignore</string>
     <string name="action_ignore_all">Ignore all</string>
+    <string name="widget_overview_name">FinTrack Overview</string>
+    <string name="widget_overview_description">Safe to Spend, Net balance, accounts, monthly cash flow, and upcoming bills.</string>
+    <string name="widget_safe_to_spend_name">FinTrack Safe to Spend</string>
+    <string name="widget_safe_to_spend_description">Safe to Spend, next payday, and a Quick Add shortcut.</string>
+    <string name="widget_open_to_load">Open FinTrack to load</string>
+    <string name="widget_sign_in_to_update">Sign in to update</string>
+    <string name="settings_widget_hide_amounts_title">Hide amounts on widgets</string>
+    <string name="settings_widget_hide_amounts_subtitle">Keep Safe to Spend and Net balance visible; replace other widget amounts with dots.</string>
 </resources>

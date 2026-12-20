@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.fintrack.vkmqrx"
         minSdk = 26
         targetSdk = 36
-        versionCode = 22
-        versionName = "7.0"
+        versionCode = 25
+        versionName = "7.0.25"
         buildConfigField(
             "String",
             "DEFAULT_API_BASE_URL",
@@ -92,6 +92,8 @@ dependencies {
     implementation(libs.retrofit.converter.kotlinx.serialization)
     implementation(libs.okhttp)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.glance.appwidget)
+    implementation(libs.androidx.glance.material3)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.mlkit.text.recognition)

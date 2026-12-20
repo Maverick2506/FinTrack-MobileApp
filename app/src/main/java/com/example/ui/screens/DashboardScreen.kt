@@ -62,10 +62,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.outlined.Repeat
+import com.example.R
 import com.example.data.model.Transaction
 import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.CashFlowCalendarEngine
@@ -91,6 +93,7 @@ import com.example.ui.theme.AmberSurface
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldSurface
 import com.example.ui.theme.GlassBorder
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.RoseBorder
 import com.example.ui.theme.RoseSurface
@@ -453,7 +456,16 @@ fun DashboardScreen(
                     )
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
+
+                DashboardNetBalanceSummary(
+                    netBalance = uiState.dashboardNetBalance,
+                    isLoading = connectionState.authMode == AuthMode.CONNECTED &&
+                        connectionState.isSyncing &&
+                        uiState.dashboardNetBalance == null
+                )
+
+                Spacer(Modifier.height(16.dp))
 
                 // Clean Wealthsimple Action Pill Row
                 Row(
@@ -1463,4 +1475,55 @@ private fun SubscriptionSuggestionCard(
         }
     }
 }
+
+@Composable
+internal fun DashboardNetBalanceSummary(
+    netBalance: Double?,
+    isLoading: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val isNegative = netBalance != null && netBalance < -0.004
+    val displayValue = when {
+        isLoading || netBalance == null -> "—"
+        else -> FormatUtils.formatCurrency(netBalance)
+    }
+    val valueColor = when {
+        isLoading || netBalance == null -> Zinc400
+        isNegative -> Rose400
+        else -> Zinc100
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Zinc900)
+            .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("dashboard_net_balance_card"),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.label_net_balance),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = Zinc400
+        )
+        Text(
+            text = displayValue,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontFamily = MonoFontFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = valueColor,
+            modifier = Modifier.testTag("dashboard_net_balance_value")
+        )
+        Text(
+            text = stringResource(R.string.caption_net_balance_formula),
+            style = MaterialTheme.typography.bodySmall,
+            color = Zinc500
+        )
+    }
+}
+
 
