@@ -86,20 +86,14 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
     val context = LocalContext.current
     val size = LocalSize.current
     val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1.0f)
-    val billCountForLayout = presentation.bills.size.coerceIn(0, 2)
-    val tier = OverviewWidgetTier.resolve(
+    val layout = OverviewWidgetLayoutSpec.resolveLayout(
+        widthDp = size.width.value,
         heightDp = size.height.value,
         fontScale = fontScale,
-        billCount = if (billCountForLayout > 0) billCountForLayout else 2
+        availableBills = presentation.bills.size
     )
-    val compact = !tier.showAccountFigures
-    val innerWidthDp = (size.width.value - 2f * OverviewWidgetLayoutSpec.OUTER_HORIZONTAL_PAD_DP)
-        .coerceAtLeast(180f)
-    val bottomPad = if (compact) {
-        OverviewWidgetLayoutSpec.OUTER_BOTTOM_PAD_COMPACT_DP.dp
-    } else {
-        OverviewWidgetLayoutSpec.OUTER_BOTTOM_PAD_FULL_DP.dp
-    }
+    val tier = layout.tier
+    val innerWidthDp = (size.width.value - 2f * layout.outerHorizontalPadDp).coerceAtLeast(180f)
 
     val openHomeAction = actionStartActivity(
         WidgetIntents.createLaunchIntent(context, WidgetIntents.DEST_HOME)
@@ -108,6 +102,8 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
         WidgetIntents.createLaunchIntent(context, WidgetIntents.DEST_QUICK_ADD)
     )
 
+    // Root Column holds at most 5 direct children (Header, Hero, Figures, In/Out, Bills) —
+    // well below Glance's 10-child container limit.
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -115,64 +111,18 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
             .cornerRadius(20.dp)
             .clickable(openHomeAction)
             .padding(
-                start = OverviewWidgetLayoutSpec.OUTER_HORIZONTAL_PAD_DP.dp,
-                end = OverviewWidgetLayoutSpec.OUTER_HORIZONTAL_PAD_DP.dp,
-                top = OverviewWidgetLayoutSpec.OUTER_TOP_PAD_DP.dp,
-                bottom = bottomPad
+                start = layout.outerHorizontalPadDp.dp,
+                end = layout.outerHorizontalPadDp.dp,
+                top = layout.outerTopPadDp.dp,
+                bottom = layout.outerBottomPadDp.dp
             )
     ) {
-        // Header: Title + Updated timestamp + Add (48dp) + Hide amounts (48dp) + Refresh (48dp)
-        Row(
-            modifier = GlanceModifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = GlanceModifier.defaultWeight()) {
-                Text(
-                    text = "FinTrack",
-                    style = TextStyle(
-                        color = WidgetTextPrimary,
-                        fontSize = OverviewWidgetLayoutSpec.HEADER_TITLE_SP.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    maxLines = 1
-                )
-                if (presentation.updatedText.isNotEmpty() && presentation.status == WidgetStatus.READY) {
-                    Text(
-                        text = presentation.updatedText,
-                        style = TextStyle(
-                            color = WidgetTextMuted,
-                            fontSize = OverviewWidgetLayoutSpec.HEADER_UPDATED_SP.sp
-                        ),
-                        maxLines = 1
-                    )
-                }
-            }
-
-            if (presentation.status == WidgetStatus.READY) {
-                WidgetHeaderIconButton(
-                    iconRes = R.drawable.ic_widget_add,
-                    backgroundRes = R.drawable.widget_pill_emerald,
-                    description = presentation.addButtonContentDescription,
-                    onClick = openQuickAddAction
-                )
-                WidgetHeaderIconButton(
-                    iconRes = if (presentation.hideAmounts) {
-                        R.drawable.ic_widget_visibility_off
-                    } else {
-                        R.drawable.ic_widget_visibility
-                    },
-                    backgroundRes = R.drawable.widget_pill_icon_bg,
-                    description = presentation.hideToggleContentDescription,
-                    onClick = actionRunCallback<ToggleWidgetHideAmountsAction>()
-                )
-                WidgetHeaderIconButton(
-                    iconRes = R.drawable.ic_widget_refresh,
-                    backgroundRes = R.drawable.widget_pill_icon_bg,
-                    description = presentation.refreshContentDescription,
-                    onClick = actionRunCallback<RefreshOverviewWidgetAction>()
-                )
-            }
-        }
+        // 1. Header: Title + Updated timestamp + Add (48dp) + Hide amounts (48dp) + Refresh (48dp)
+        OverviewHeaderSection(
+            presentation = presentation,
+            layout = layout,
+            openQuickAddAction = openQuickAddAction
+        )
 
         if (presentation.status != WidgetStatus.READY) {
             Box(
@@ -205,90 +155,216 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
             return@Column
         }
 
-        // Hero: Safe to Spend + Next payday on compact 2-line block
-        val heroMaxSp = if (compact) {
-            OverviewWidgetLayoutSpec.HERO_AMOUNT_COMPACT_MAX_SP
-        } else {
-            OverviewWidgetLayoutSpec.HERO_AMOUNT_MAX_SP
-        }
-        val heroAmountSp = WidgetTextSizing.fitMonospaceSp(
-            textLength = presentation.safeToSpendText.length,
-            availableWidthDp = innerWidthDp,
-            maxSp = heroMaxSp,
-            minSp = OverviewWidgetLayoutSpec.HERO_AMOUNT_MIN_SP,
+        // 2. Hero: Safe to Spend (enlarged most when tall) + Next payday
+        OverviewHeroSection(
+            presentation = presentation,
+            layout = layout,
+            innerWidthDp = innerWidthDp,
             fontScale = fontScale
         )
-        Column(
-            modifier = GlanceModifier
-                .fillMaxWidth()
-                .semantics {
-                    contentDescription = "${presentation.safeToSpendContentDescription}, ${presentation.nextPaydayText}"
-                }
-        ) {
-            Row(
-                modifier = GlanceModifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+
+        // 3. Small figures: Checking/Cards/Debts drop before Net balance (Net balance goes last)
+        if (tier.showNetBalance) {
+            OverviewFiguresSection(
+                presentation = presentation,
+                layout = layout,
+                innerWidthDp = innerWidthDp,
+                fontScale = fontScale
+            )
+        }
+
+        // 4. This month's money in and out (dropped before small figures)
+        if (tier.showInOut) {
+            OverviewInOutSection(
+                presentation = presentation,
+                layout = layout,
+                innerWidthDp = innerWidthDp,
+                fontScale = fontScale
+            )
+        }
+
+        // 5. Upcoming unpaid bills (2 at compact 4x4, up to 5 when whole rows fit; dropped first)
+        if (tier.showBills) {
+            OverviewBillsSection(
+                context = context,
+                presentation = presentation,
+                layout = layout,
+                innerWidthDp = innerWidthDp,
+                fontScale = fontScale
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverviewHeaderSection(
+    presentation: OverviewWidgetPresentation,
+    layout: OverviewWidgetResolvedLayout,
+    openQuickAddAction: Action
+) {
+    Row(
+        modifier = GlanceModifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = GlanceModifier.defaultWeight()) {
+            Text(
+                text = "FinTrack",
+                style = TextStyle(
+                    color = WidgetTextPrimary,
+                    fontSize = layout.headerTitleSp.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                maxLines = 1
+            )
+            if (presentation.updatedText.isNotEmpty() && presentation.status == WidgetStatus.READY) {
                 Text(
-                    text = "Safe to spend",
+                    text = presentation.updatedText,
                     style = TextStyle(
-                        color = WidgetTextSecondary,
-                        fontSize = OverviewWidgetLayoutSpec.HERO_LABEL_SP.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1,
-                    modifier = GlanceModifier.defaultWeight()
-                )
-                Spacer(modifier = GlanceModifier.width(6.dp))
-                Text(
-                    text = presentation.nextPaydayText,
-                    style = TextStyle(
-                        color = if (presentation.safeToSpendIsLow) WidgetRose else WidgetEmerald,
-                        fontSize = OverviewWidgetLayoutSpec.HERO_LABEL_SP.sp,
-                        fontWeight = FontWeight.Medium
+                        color = WidgetTextMuted,
+                        fontSize = layout.headerUpdatedSp.sp
                     ),
                     maxLines = 1
                 )
             }
-            Text(
-                text = presentation.safeToSpendText,
-                style = TextStyle(
-                    color = if (presentation.safeToSpendIsLow) WidgetRose else WidgetTextPrimary,
-                    fontSize = heroAmountSp.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-            )
         }
 
-        // Small figures: Checking/Cards/Debts drop before Net balance (Net balance goes last)
-        if (tier.showNetBalance) {
-            if (tier.showAccountFigures) {
-                val tileTextWidthDp = ((innerWidthDp - OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP) / 2f) -
-                    (2f * OverviewWidgetLayoutSpec.METRIC_TILE_HPAD_DP)
-                Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.SECTION_GAP_DP.dp))
-                Row(modifier = GlanceModifier.fillMaxWidth()) {
-                    WidgetMetricTile(
-                        label = "Net balance",
-                        value = presentation.netBalanceText,
-                        valueColor = if (presentation.netBalanceIsNegative) WidgetRose else WidgetTextPrimary,
-                        description = presentation.netBalanceContentDescription,
-                        availableTextWidthDp = tileTextWidthDp,
-                        fontScale = fontScale,
-                        modifier = GlanceModifier.defaultWeight()
-                    )
-                    Spacer(modifier = GlanceModifier.width(OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP.dp))
-                    WidgetMetricTile(
-                        label = "Checking",
-                        value = presentation.checkingText,
-                        valueColor = WidgetTextPrimary,
-                        description = presentation.checkingContentDescription,
-                        availableTextWidthDp = tileTextWidthDp,
-                        fontScale = fontScale,
-                        modifier = GlanceModifier.defaultWeight()
-                    )
-                }
-                Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.SECTION_GAP_DP.dp))
+        if (presentation.status == WidgetStatus.READY) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WidgetHeaderIconButton(
+                    iconRes = R.drawable.ic_widget_add,
+                    backgroundRes = R.drawable.widget_pill_emerald,
+                    visualSizeDp = layout.headerButtonVisualSizeDp,
+                    iconSizeDp = layout.headerIconSizeDp,
+                    description = presentation.addButtonContentDescription,
+                    onClick = openQuickAddAction
+                )
+                WidgetHeaderIconButton(
+                    iconRes = if (presentation.hideAmounts) {
+                        R.drawable.ic_widget_visibility_off
+                    } else {
+                        R.drawable.ic_widget_visibility
+                    },
+                    backgroundRes = R.drawable.widget_pill_icon_bg,
+                    visualSizeDp = layout.headerButtonVisualSizeDp,
+                    iconSizeDp = layout.headerIconSizeDp,
+                    description = presentation.hideToggleContentDescription,
+                    onClick = actionRunCallback<ToggleWidgetHideAmountsAction>()
+                )
+                WidgetHeaderIconButton(
+                    iconRes = R.drawable.ic_widget_refresh,
+                    backgroundRes = R.drawable.widget_pill_icon_bg,
+                    visualSizeDp = layout.headerButtonVisualSizeDp,
+                    iconSizeDp = layout.headerIconSizeDp,
+                    description = presentation.refreshContentDescription,
+                    onClick = actionRunCallback<RefreshOverviewWidgetAction>()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewHeroSection(
+    presentation: OverviewWidgetPresentation,
+    layout: OverviewWidgetResolvedLayout,
+    innerWidthDp: Float,
+    fontScale: Float
+) {
+    val heroAmountSp = WidgetTextSizing.fitMonospaceSp(
+        textLength = presentation.safeToSpendText.length,
+        availableWidthDp = innerWidthDp,
+        maxSp = layout.heroAmountMaxSp,
+        minSp = OverviewWidgetLayoutSpec.HERO_AMOUNT_MIN_SP,
+        fontScale = fontScale
+    )
+    Column(
+        modifier = GlanceModifier
+            .fillMaxWidth()
+            .padding(top = layout.heroTopGapDp.dp)
+            .semantics {
+                contentDescription = "${presentation.safeToSpendContentDescription}, ${presentation.nextPaydayText}"
+            }
+    ) {
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Safe to spend",
+                style = TextStyle(
+                    color = WidgetTextSecondary,
+                    fontSize = layout.heroLabelSp.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                modifier = GlanceModifier.defaultWeight()
+            )
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            Text(
+                text = presentation.nextPaydayText,
+                style = TextStyle(
+                    color = if (presentation.safeToSpendIsLow) WidgetRose else WidgetEmerald,
+                    fontSize = layout.heroLabelSp.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1
+            )
+        }
+        Text(
+            text = presentation.safeToSpendText,
+            style = TextStyle(
+                color = if (presentation.safeToSpendIsLow) WidgetRose else WidgetTextPrimary,
+                fontSize = heroAmountSp.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        )
+    }
+}
+
+@Composable
+private fun OverviewFiguresSection(
+    presentation: OverviewWidgetPresentation,
+    layout: OverviewWidgetResolvedLayout,
+    innerWidthDp: Float,
+    fontScale: Float
+) {
+    if (layout.tier.showAccountFigures) {
+        val tileTextWidthDp = ((innerWidthDp - OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP) / 2f) -
+            (2f * layout.tileHPadDp)
+        Column(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .padding(top = layout.sectionGapDp.dp)
+        ) {
+            Row(modifier = GlanceModifier.fillMaxWidth()) {
+                WidgetMetricTile(
+                    label = "Net balance",
+                    value = presentation.netBalanceText,
+                    valueColor = if (presentation.netBalanceIsNegative) WidgetRose else WidgetTextPrimary,
+                    description = presentation.netBalanceContentDescription,
+                    availableTextWidthDp = tileTextWidthDp,
+                    fontScale = fontScale,
+                    layout = layout,
+                    modifier = GlanceModifier.defaultWeight()
+                )
+                Spacer(modifier = GlanceModifier.width(OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP.dp))
+                WidgetMetricTile(
+                    label = "Checking",
+                    value = presentation.checkingText,
+                    valueColor = WidgetTextPrimary,
+                    description = presentation.checkingContentDescription,
+                    availableTextWidthDp = tileTextWidthDp,
+                    fontScale = fontScale,
+                    layout = layout,
+                    modifier = GlanceModifier.defaultWeight()
+                )
+            }
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .padding(top = layout.tileRowGapDp.dp)
+            ) {
                 Row(modifier = GlanceModifier.fillMaxWidth()) {
                     WidgetMetricTile(
                         label = "Cards owed",
@@ -297,6 +373,7 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
                         description = presentation.cardsOwedContentDescription,
                         availableTextWidthDp = tileTextWidthDp,
                         fontScale = fontScale,
+                        layout = layout,
                         modifier = GlanceModifier.defaultWeight()
                     )
                     Spacer(modifier = GlanceModifier.width(OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP.dp))
@@ -307,217 +384,248 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
                         description = presentation.debtsOwedContentDescription,
                         availableTextWidthDp = tileTextWidthDp,
                         fontScale = fontScale,
+                        layout = layout,
                         modifier = GlanceModifier.defaultWeight()
-                    )
-                }
-            } else {
-                // Compact 4x2: Checking/Cards/Debts dropped, Net balance stays in a 1-line bar
-                Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.COMPACT_GAP_DP.dp))
-                val netValueSp = WidgetTextSizing.fitMonospaceSp(
-                    textLength = presentation.netBalanceText.length,
-                    availableWidthDp = (innerWidthDp - 96f).coerceAtLeast(80f),
-                    maxSp = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_SP,
-                    minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
-                    fontScale = fontScale
-                )
-                Row(
-                    modifier = GlanceModifier
-                        .fillMaxWidth()
-                        .background(ImageProvider(R.drawable.widget_tile_dark))
-                        .cornerRadius(10.dp)
-                        .semantics { contentDescription = presentation.netBalanceContentDescription }
-                        .padding(
-                            horizontal = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_HPAD_DP.dp,
-                            vertical = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_VPAD_DP.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Net balance",
-                        style = TextStyle(
-                            color = WidgetTextSecondary,
-                            fontSize = OverviewWidgetLayoutSpec.METRIC_LABEL_SP.sp
-                        ),
-                        maxLines = 1,
-                        modifier = GlanceModifier.defaultWeight()
-                    )
-                    Spacer(modifier = GlanceModifier.width(6.dp))
-                    Text(
-                        text = presentation.netBalanceText,
-                        style = TextStyle(
-                            color = if (presentation.netBalanceIsNegative) WidgetRose else WidgetTextPrimary,
-                            fontSize = netValueSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
                     )
                 }
             }
         }
-
-        // This month's money in and out (single compact row, dropped before small figures)
-        if (tier.showInOut) {
-            Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.SECTION_GAP_DP.dp))
-            val halfInnerWidth = ((innerWidthDp - 2f * OverviewWidgetLayoutSpec.IN_OUT_HPAD_DP - 6f) / 2f)
-                .coerceAtLeast(70f)
-            val inAmountSp = WidgetTextSizing.fitMonospaceSp(
-                textLength = presentation.monthInText.length,
-                availableWidthDp = (halfInnerWidth - 20f * fontScale).coerceAtLeast(48f),
-                maxSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MAX_SP,
-                minSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MIN_SP,
-                fontScale = fontScale
-            )
-            val outAmountSp = WidgetTextSizing.fitMonospaceSp(
-                textLength = presentation.monthOutText.length,
-                availableWidthDp = (halfInnerWidth - 26f * fontScale).coerceAtLeast(48f),
-                maxSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MAX_SP,
-                minSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MIN_SP,
-                fontScale = fontScale
-            )
+    } else {
+        // Compact 4x2: Checking/Cards/Debts dropped, Net balance stays in a 1-line bar
+        val netValueSp = WidgetTextSizing.fitMonospaceSp(
+            textLength = presentation.netBalanceText.length,
+            availableWidthDp = (innerWidthDp - 96f).coerceAtLeast(80f),
+            maxSp = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_SP,
+            minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
+            fontScale = fontScale
+        )
+        Box(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .padding(top = OverviewWidgetLayoutSpec.COMPACT_GAP_DP.dp)
+        ) {
             Row(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .background(ImageProvider(R.drawable.widget_tile_dark))
                     .cornerRadius(10.dp)
+                    .semantics { contentDescription = presentation.netBalanceContentDescription }
                     .padding(
-                        horizontal = OverviewWidgetLayoutSpec.IN_OUT_HPAD_DP.dp,
-                        vertical = OverviewWidgetLayoutSpec.IN_OUT_VPAD_DP.dp
+                        horizontal = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_HPAD_DP.dp,
+                        vertical = OverviewWidgetLayoutSpec.COMPACT_NET_BAR_VPAD_DP.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = GlanceModifier
-                        .defaultWeight()
-                        .semantics { contentDescription = presentation.monthInContentDescription },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "In",
-                        style = TextStyle(
-                            color = WidgetTextMuted,
-                            fontSize = OverviewWidgetLayoutSpec.IN_OUT_LABEL_SP.sp
-                        ),
-                        maxLines = 1
-                    )
-                    Spacer(modifier = GlanceModifier.width(4.dp))
-                    Text(
-                        text = presentation.monthInText,
-                        style = TextStyle(
-                            color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetEmerald,
-                            fontSize = inAmountSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    )
-                }
+                Text(
+                    text = "Net balance",
+                    style = TextStyle(
+                        color = WidgetTextSecondary,
+                        fontSize = OverviewWidgetLayoutSpec.METRIC_LABEL_SP.sp
+                    ),
+                    maxLines = 1,
+                    modifier = GlanceModifier.defaultWeight()
+                )
                 Spacer(modifier = GlanceModifier.width(6.dp))
-                Row(
-                    modifier = GlanceModifier
-                        .defaultWeight()
-                        .semantics { contentDescription = presentation.monthOutContentDescription },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Out",
-                        style = TextStyle(
-                            color = WidgetTextMuted,
-                            fontSize = OverviewWidgetLayoutSpec.IN_OUT_LABEL_SP.sp
-                        ),
-                        maxLines = 1
+                Text(
+                    text = presentation.netBalanceText,
+                    style = TextStyle(
+                        color = if (presentation.netBalanceIsNegative) WidgetRose else WidgetTextPrimary,
+                        fontSize = netValueSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
                     )
-                    Spacer(modifier = GlanceModifier.width(4.dp))
-                    Text(
-                        text = presentation.monthOutText,
-                        style = TextStyle(
-                            color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetRose,
-                            fontSize = outAmountSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    )
-                }
+                )
             }
         }
+    }
+}
 
-        // Next 2 unpaid bills across month boundaries (dropped first when shorter)
-        if (tier.showBills) {
-            Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.SECTION_GAP_DP.dp))
-            if (presentation.bills.isEmpty()) {
+@Composable
+private fun OverviewInOutSection(
+    presentation: OverviewWidgetPresentation,
+    layout: OverviewWidgetResolvedLayout,
+    innerWidthDp: Float,
+    fontScale: Float
+) {
+    val halfInnerWidth = ((innerWidthDp - 2f * layout.inOutHPadDp - 6f) / 2f).coerceAtLeast(70f)
+    val inLabelWidth = layout.inOutLabelSp * 1.4f * fontScale + 6f
+    val outLabelWidth = layout.inOutLabelSp * 2.0f * fontScale + 6f
+    val inAmountSp = WidgetTextSizing.fitMonospaceSp(
+        textLength = presentation.monthInText.length,
+        availableWidthDp = (halfInnerWidth - inLabelWidth).coerceAtLeast(48f),
+        maxSp = layout.inOutValueMaxSp,
+        minSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MIN_SP,
+        fontScale = fontScale
+    )
+    val outAmountSp = WidgetTextSizing.fitMonospaceSp(
+        textLength = presentation.monthOutText.length,
+        availableWidthDp = (halfInnerWidth - outLabelWidth).coerceAtLeast(48f),
+        maxSp = layout.inOutValueMaxSp,
+        minSp = OverviewWidgetLayoutSpec.IN_OUT_VALUE_MIN_SP,
+        fontScale = fontScale
+    )
+
+    Box(
+        modifier = GlanceModifier
+            .fillMaxWidth()
+            .padding(top = layout.sectionGapDp.dp)
+    ) {
+        Row(
+            modifier = GlanceModifier
+                .fillMaxWidth()
+                .background(ImageProvider(R.drawable.widget_tile_dark))
+                .cornerRadius(layout.tileCornerRadiusDp.dp)
+                .padding(
+                    horizontal = layout.inOutHPadDp.dp,
+                    vertical = layout.inOutVPadDp.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = GlanceModifier
+                    .defaultWeight()
+                    .semantics { contentDescription = presentation.monthInContentDescription },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "In",
+                    style = TextStyle(
+                        color = WidgetTextMuted,
+                        fontSize = layout.inOutLabelSp.sp
+                    ),
+                    maxLines = 1
+                )
+                Spacer(modifier = GlanceModifier.width(4.dp))
+                Text(
+                    text = presentation.monthInText,
+                    style = TextStyle(
+                        color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetEmerald,
+                        fontSize = inAmountSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                )
+            }
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            Row(
+                modifier = GlanceModifier
+                    .defaultWeight()
+                    .semantics { contentDescription = presentation.monthOutContentDescription },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Out",
+                    style = TextStyle(
+                        color = WidgetTextMuted,
+                        fontSize = layout.inOutLabelSp.sp
+                    ),
+                    maxLines = 1
+                )
+                Spacer(modifier = GlanceModifier.width(4.dp))
+                Text(
+                    text = presentation.monthOutText,
+                    style = TextStyle(
+                        color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetRose,
+                        fontSize = outAmountSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverviewBillsSection(
+    context: Context,
+    presentation: OverviewWidgetPresentation,
+    layout: OverviewWidgetResolvedLayout,
+    innerWidthDp: Float,
+    fontScale: Float
+) {
+    val visibleBills = presentation.bills.take(layout.visibleBillCount)
+    // Column holds at most 5 bill Boxes (no Spacer siblings) — strictly <= 10 children.
+    Column(
+        modifier = GlanceModifier
+            .fillMaxWidth()
+            .padding(top = layout.sectionGapDp.dp)
+    ) {
+        if (visibleBills.isEmpty()) {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .background(ImageProvider(R.drawable.widget_tile_dark))
+                    .cornerRadius(layout.tileCornerRadiusDp.dp)
+                    .padding(horizontal = layout.billRowHPadDp.dp, vertical = layout.billRowVPadDp.dp)
+            ) {
+                Text(
+                    text = "No upcoming unpaid bills",
+                    style = TextStyle(
+                        color = WidgetTextSecondary,
+                        fontSize = layout.billNameSp.sp
+                    ),
+                    maxLines = 1
+                )
+            }
+        } else {
+            visibleBills.forEachIndexed { index, bill ->
+                val billDest = WidgetIntents.destinationForBill(bill.isSubscription)
+                val billAction = actionStartActivity(
+                    WidgetIntents.createLaunchIntent(context, billDest)
+                )
+                val billAmountSp = WidgetTextSizing.fitMonospaceSp(
+                    textLength = bill.amountText.length,
+                    availableWidthDp = (innerWidthDp * 0.45f).coerceAtLeast(80f),
+                    maxSp = layout.billAmountMaxSp,
+                    minSp = OverviewWidgetLayoutSpec.BILL_AMOUNT_MIN_SP,
+                    fontScale = fontScale
+                )
                 Box(
                     modifier = GlanceModifier
                         .fillMaxWidth()
-                        .background(ImageProvider(R.drawable.widget_tile_dark))
-                        .cornerRadius(10.dp)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(top = if (index > 0) layout.billGapDp.dp else 0.dp)
                 ) {
-                    Text(
-                        text = "No upcoming unpaid bills",
-                        style = TextStyle(
-                            color = WidgetTextSecondary,
-                            fontSize = OverviewWidgetLayoutSpec.BILL_NAME_SP.sp
-                        ),
-                        maxLines = 1
-                    )
-                }
-            } else {
-                val billRowHeight = OverviewWidgetLayoutSpec.billRowHeightDp(fontScale).dp
-                Column(modifier = GlanceModifier.fillMaxWidth()) {
-                    presentation.bills.forEachIndexed { index, bill ->
-                        if (index > 0) {
-                            Spacer(modifier = GlanceModifier.height(OverviewWidgetLayoutSpec.SECTION_GAP_DP.dp))
-                        }
-                        val billDest = WidgetIntents.destinationForBill(bill.isSubscription)
-                        val billAction = actionStartActivity(
-                            WidgetIntents.createLaunchIntent(context, billDest)
-                        )
-                        val billAmountSp = WidgetTextSizing.fitMonospaceSp(
-                            textLength = bill.amountText.length,
-                            availableWidthDp = (innerWidthDp * 0.45f).coerceAtLeast(80f),
-                            maxSp = OverviewWidgetLayoutSpec.BILL_AMOUNT_MAX_SP,
-                            minSp = OverviewWidgetLayoutSpec.BILL_AMOUNT_MIN_SP,
-                            fontScale = fontScale
-                        )
-                        Row(
-                            modifier = GlanceModifier
-                                .fillMaxWidth()
-                                .height(billRowHeight)
-                                .background(ImageProvider(R.drawable.widget_tile_dark))
-                                .cornerRadius(10.dp)
-                                .clickable(billAction)
-                                .semantics { contentDescription = bill.contentDescription }
-                                .padding(horizontal = OverviewWidgetLayoutSpec.BILL_ROW_HPAD_DP.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = GlanceModifier.defaultWeight()) {
-                                Text(
-                                    text = bill.name,
-                                    style = TextStyle(
-                                        color = WidgetTextPrimary,
-                                        fontSize = OverviewWidgetLayoutSpec.BILL_NAME_SP.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = bill.dateLabel,
-                                    style = TextStyle(
-                                        color = WidgetTextMuted,
-                                        fontSize = OverviewWidgetLayoutSpec.BILL_DATE_SP.sp
-                                    ),
-                                    maxLines = 1
-                                )
-                            }
-                            Spacer(modifier = GlanceModifier.width(6.dp))
+                    Row(
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .height(layout.billRowHeightDp.dp)
+                            .background(ImageProvider(R.drawable.widget_tile_dark))
+                            .cornerRadius(layout.tileCornerRadiusDp.dp)
+                            .clickable(billAction)
+                            .semantics { contentDescription = bill.contentDescription }
+                            .padding(horizontal = layout.billRowHPadDp.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = GlanceModifier.defaultWeight()) {
                             Text(
-                                text = bill.amountText,
+                                text = bill.name,
                                 style = TextStyle(
-                                    color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetTextPrimary,
-                                    fontSize = billAmountSp.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                                    color = WidgetTextPrimary,
+                                    fontSize = layout.billNameSp.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = bill.dateLabel,
+                                style = TextStyle(
+                                    color = WidgetTextMuted,
+                                    fontSize = layout.billDateSp.sp
+                                ),
+                                maxLines = 1
                             )
                         }
+                        Spacer(modifier = GlanceModifier.width(6.dp))
+                        Text(
+                            text = bill.amountText,
+                            style = TextStyle(
+                                color = if (presentation.hideAmounts) WidgetTextSecondary else WidgetTextPrimary,
+                                fontSize = billAmountSp.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        )
                     }
                 }
             }
@@ -529,6 +637,8 @@ private fun OverviewWidgetContent(presentation: OverviewWidgetPresentation) {
 private fun WidgetHeaderIconButton(
     iconRes: Int,
     backgroundRes: Int,
+    visualSizeDp: Float,
+    iconSizeDp: Float,
     description: String,
     onClick: Action
 ) {
@@ -541,7 +651,7 @@ private fun WidgetHeaderIconButton(
     ) {
         Box(
             modifier = GlanceModifier
-                .size(32.dp)
+                .size(visualSizeDp.dp)
                 .background(ImageProvider(backgroundRes))
                 .cornerRadius(999.dp),
             contentAlignment = Alignment.Center
@@ -549,7 +659,7 @@ private fun WidgetHeaderIconButton(
             Image(
                 provider = ImageProvider(iconRes),
                 contentDescription = description,
-                modifier = GlanceModifier.size(16.dp)
+                modifier = GlanceModifier.size(iconSizeDp.dp)
             )
         }
     }
@@ -563,30 +673,31 @@ private fun WidgetMetricTile(
     description: String,
     availableTextWidthDp: Float,
     fontScale: Float,
+    layout: OverviewWidgetResolvedLayout,
     modifier: GlanceModifier = GlanceModifier
 ) {
     val valueFontSize = WidgetTextSizing.fitMonospaceSp(
         textLength = value.length,
         availableWidthDp = availableTextWidthDp,
-        maxSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MAX_SP,
+        maxSp = layout.metricValueMaxSp,
         minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
         fontScale = fontScale
     )
     Column(
         modifier = modifier
             .background(ImageProvider(R.drawable.widget_tile_dark))
-            .cornerRadius(10.dp)
+            .cornerRadius(layout.tileCornerRadiusDp.dp)
             .semantics { contentDescription = description }
             .padding(
-                horizontal = OverviewWidgetLayoutSpec.METRIC_TILE_HPAD_DP.dp,
-                vertical = OverviewWidgetLayoutSpec.METRIC_TILE_VPAD_DP.dp
+                horizontal = layout.tileHPadDp.dp,
+                vertical = layout.tileVPadDp.dp
             )
     ) {
         Text(
             text = label,
             style = TextStyle(
                 color = WidgetTextSecondary,
-                fontSize = OverviewWidgetLayoutSpec.METRIC_LABEL_SP.sp
+                fontSize = layout.metricLabelSp.sp
             ),
             maxLines = 1
         )

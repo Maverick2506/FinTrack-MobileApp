@@ -87,7 +87,8 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
         widthDp = size.width.value,
         heightDp = size.height.value,
         fontScale = fontScale,
-        amountLength = presentation.safeToSpendText.length
+        amountLength = presentation.safeToSpendText.length,
+        netBalanceLength = presentation.netBalanceText.length
     )
 
     val openHomeAction = actionStartActivity(
@@ -128,38 +129,90 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
             return@Column
         }
 
-        Column(
+        // Vertically centre the hero group in the space above the Add button
+        Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
-                .defaultWeight()
+                .defaultWeight(),
+            contentAlignment = Alignment.CenterStart
         ) {
-            Text(
-                text = "Safe to spend",
-                style = TextStyle(
-                    color = SafeTextSecondary,
-                    fontSize = metrics.labelSp.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                maxLines = 1
-            )
-            Text(
-                text = presentation.safeToSpendText,
-                style = TextStyle(
-                    color = if (presentation.safeToSpendIsLow) SafeRose else SafeTextPrimary,
-                    fontSize = metrics.amountSp.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+            Column(modifier = GlanceModifier.fillMaxWidth()) {
+                Text(
+                    text = "Safe to spend",
+                    style = TextStyle(
+                        color = SafeTextSecondary,
+                        fontSize = metrics.labelSp.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1
                 )
-            )
-            Text(
-                text = presentation.untilDateText,
-                style = TextStyle(
-                    color = if (presentation.safeToSpendIsLow) SafeRose else SafeEmerald,
-                    fontSize = metrics.untilSp.sp,
-                    fontWeight = FontWeight.Medium
-                ),
-                maxLines = 1
-            )
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(top = metrics.innerLineGapDp.dp)
+                ) {
+                    Text(
+                        text = presentation.safeToSpendText,
+                        style = TextStyle(
+                            color = if (presentation.safeToSpendIsLow) SafeRose else SafeTextPrimary,
+                            fontSize = metrics.amountSp.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    )
+                }
+                Box(
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .padding(top = metrics.innerLineGapDp.dp)
+                ) {
+                    Text(
+                        text = presentation.untilDateText,
+                        style = TextStyle(
+                            color = if (presentation.safeToSpendIsLow) SafeRose else SafeEmerald,
+                            fontSize = metrics.untilSp.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                }
+
+                if (metrics.showNetBalance) {
+                    Box(
+                        modifier = GlanceModifier
+                            .fillMaxWidth()
+                            .padding(top = metrics.netBalanceTopGapDp.dp)
+                    ) {
+                        Row(
+                            modifier = GlanceModifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = presentation.netBalanceContentDescription },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = metrics.netBalanceLabelText,
+                                style = TextStyle(
+                                    color = SafeTextSecondary,
+                                    fontSize = metrics.netBalanceLabelSp.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                modifier = GlanceModifier.defaultWeight()
+                            )
+                            Spacer(modifier = GlanceModifier.width(SafeToSpendWidgetLayoutSpec.NET_ROW_INLINE_GAP_DP.dp))
+                            Text(
+                                text = presentation.netBalanceText,
+                                style = TextStyle(
+                                    color = if (presentation.netBalanceIsNegative) SafeRose else SafeTextPrimary,
+                                    fontSize = metrics.netBalanceAmountSp.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         Spacer(modifier = GlanceModifier.height(metrics.topBottomGapDp.dp))
@@ -185,7 +238,7 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
                 text = "Add",
                 style = TextStyle(
                     color = SafeTextDark,
-                    fontSize = 12.sp,
+                    fontSize = metrics.addButtonTextSp.sp,
                     fontWeight = FontWeight.Bold
                 ),
                 maxLines = 1

@@ -242,7 +242,7 @@ class FinTrackWidgetTest {
         assertEquals(680.49, mapped.monthExpenses!!, 0.001) // 320.50 + 89.99 + 215.00 + 55.00
         assertEquals(updatedAt, mapped.updatedAtEpochMillis)
 
-        assertEquals(2, mapped.upcomingBills.size)
+        assertEquals(3, mapped.upcomingBills.size)
         assertEquals("Internet", mapped.upcomingBills[0].name)
         assertEquals("2026-12-22", mapped.upcomingBills[0].date)
         assertEquals(89.99, mapped.upcomingBills[0].amount!!, 0.001)
@@ -254,6 +254,11 @@ class FinTrackWidgetTest {
         assertEquals(215.00, mapped.upcomingBills[1].amount!!, 0.001)
         assertFalse(mapped.upcomingBills[1].isSubscription)
         assertEquals(WidgetIntents.DEST_LEDGER, WidgetIntents.destinationForBill(mapped.upcomingBills[1].isSubscription))
+
+        assertEquals("Gym", mapped.upcomingBills[2].name)
+        assertEquals("2026-12-29", mapped.upcomingBills[2].date)
+        assertEquals(55.00, mapped.upcomingBills[2].amount!!, 0.001)
+        assertTrue(mapped.upcomingBills[2].isSubscription)
 
         val presentation = WidgetPresentationMapper.buildOverview(
             snapshot = mapped,
@@ -342,18 +347,20 @@ class FinTrackWidgetTest {
             hasDashboardChecking = true
         )
 
-        // Case A: Dec 31 bill is unpaid -> shows Dec 31 Phone and Jan 1 Rent
+        // Case A: Dec 31 bill is unpaid -> saves Dec 31 Phone, Jan 1 Rent, and Jan 5 Hydro in date order
         val mappedWithToday = WidgetSnapshotMapper.fromSnapshot(
             snapshot = snapshot,
             serverForecast = sampleServerForecast(),
             updatedAtEpochMillis = 1_767_200_000_000L,
             today = lastDay
         )
-        assertEquals(2, mappedWithToday.upcomingBills.size)
+        assertEquals(3, mappedWithToday.upcomingBills.size)
         assertEquals("Phone", mappedWithToday.upcomingBills[0].name)
         assertEquals("2026-12-31", mappedWithToday.upcomingBills[0].date)
         assertEquals("Rent", mappedWithToday.upcomingBills[1].name)
         assertEquals("2027-01-01", mappedWithToday.upcomingBills[1].date)
+        assertEquals("Hydro", mappedWithToday.upcomingBills[2].name)
+        assertEquals("2027-01-05", mappedWithToday.upcomingBills[2].date)
         // Month expenses remain strictly scoped to December (120 + 65 = 185, NOT Jan bills)
         assertEquals(185.00, mappedWithToday.monthExpenses!!, 0.001)
 
@@ -556,6 +563,173 @@ class FinTrackWidgetTest {
         assertTrue(
             WidgetTextSizing.estimatedMonospaceWidthDp(longAmount.length, tileSp, 1.3f) <= tileTextWidth + 0.5f
         )
+
+        // Smaller resolved layouts keep compact 1.0x scale and exact drop order
+        val resolved4x4Compact = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 300f,
+            fontScale = 1.0f,
+            availableBills = 5
+        )
+        assertEquals(OverviewWidgetTier.FULL, resolved4x4Compact.tier)
+        assertEquals(2, resolved4x4Compact.visibleBillCount)
+        assertTrue(resolved4x4Compact.estimatedContentHeightDp <= 300f)
+
+        val resolvedNoBills = OverviewWidgetLayoutSpec.resolveLayout(300f, 240f, 1.0f, availableBills = 5)
+        assertEquals(OverviewWidgetTier.NO_BILLS, resolvedNoBills.tier)
+        assertEquals(1.0f, resolvedNoBills.scale, 0.001f)
+        assertEquals(0, resolvedNoBills.visibleBillCount)
+
+        val resolved4x2 = OverviewWidgetLayoutSpec.resolveLayout(300f, 110f, 1.0f, availableBills = 5)
+        assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, resolved4x2.tier)
+        assertEquals(1.0f, resolved4x2.scale, 0.001f)
+    }
+
+    @Test
+    fun tallOverview430x495_scalesUpTo1_5xEnlargesSafeToSpendMostAddsWholeBillsAndSpreadsRemainder() {
+        // 430dp wide x 495dp tall at 1.0x font scale with 5 stored bills
+        val tall1x = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 495f,
+            fontScale = 1.0f,
+            availableBills = 5
+        )
+        assertEquals(OverviewWidgetTier.FULL, tall1x.tier)
+        assertEquals(1.5f, tall1x.scale, 0.01f)
+
+        // Safe to Spend grows by the largest ratio of all text elements
+        val heroGrowth = tall1x.heroAmountMaxSp / OverviewWidgetLayoutSpec.HERO_AMOUNT_MAX_SP
+        val metricGrowth = tall1x.metricValueMaxSp / OverviewWidgetLayoutSpec.METRIC_VALUE_MAX_SP
+        val inOutGrowth = tall1x.inOutValueMaxSp / OverviewWidgetLayoutSpec.IN_OUT_VALUE_MAX_SP
+        val billGrowth = tall1x.billAmountMaxSp / OverviewWidgetLayoutSpec.BILL_AMOUNT_MAX_SP
+        assertTrue("Safe to Spend ($heroGrowth) must enlarge more than metrics ($metricGrowth)", heroGrowth > metricGrowth)
+        assertTrue("Safe to Spend ($heroGrowth) must enlarge more than in/out ($inOutGrowth)", heroGrowth > inOutGrowth)
+        assertTrue("Safe to Spend ($heroGrowth) must enlarge more than bills ($billGrowth)", heroGrowth > billGrowth)
+
+        // All labels reach at least 12sp when there is room
+        assertTrue("Header updated label should be >= 12sp (${tall1x.headerUpdatedSp})", tall1x.headerUpdatedSp >= 12f)
+        assertTrue("Hero label should be >= 12sp (${tall1x.heroLabelSp})", tall1x.heroLabelSp >= 12f)
+        assertTrue("Metric label should be >= 12sp (${tall1x.metricLabelSp})", tall1x.metricLabelSp >= 12f)
+        assertTrue("In/Out label should be >= 12sp (${tall1x.inOutLabelSp})", tall1x.inOutLabelSp >= 12f)
+        assertTrue("Bill date label should be >= 12sp (${tall1x.billDateSp})", tall1x.billDateSp >= 12f)
+
+        // Padding and gaps scaled up meaningfully above compact defaults
+        assertTrue(tall1x.outerTopPadDp > OverviewWidgetLayoutSpec.OUTER_TOP_PAD_DP)
+        assertTrue(tall1x.sectionGapDp > OverviewWidgetLayoutSpec.SECTION_GAP_DP)
+        assertTrue(tall1x.tileVPadDp > OverviewWidgetLayoutSpec.METRIC_TILE_VPAD_DP)
+
+        // Whole extra bills added beyond 2 (3 fit at 495dp, up to 5 when even taller)
+        assertTrue("Expected > 2 bills at 430x495, got ${tall1x.visibleBillCount}", tall1x.visibleBillCount in 3..5)
+        assertTrue(tall1x.billRowHeightDp >= OverviewWidgetLayoutSpec.BILL_ROW_TOUCH_TARGET_DP)
+
+        // Remainder spread evenly: fills height without overflow and leaves no large bottom gap
+        assertTrue(
+            "Estimated height ${tall1x.estimatedContentHeightDp}dp must fit inside 495dp",
+            tall1x.estimatedContentHeightDp <= 495f
+        )
+        assertTrue(
+            "Bottom gap ${495f - tall1x.estimatedContentHeightDp}dp must be small (<= 8dp)",
+            495f - tall1x.estimatedContentHeightDp <= 8f
+        )
+
+        // Adding another bill row beyond visibleBillCount would not fit within 495dp
+        if (tall1x.visibleBillCount < 5) {
+            val extraRowNeeded = tall1x.billRowHeightDp + OverviewWidgetLayoutSpec.BILL_GAP_MAX_DP
+            val withoutSpreadHeight = tall1x.estimatedContentHeightDp -
+                (7 + (tall1x.visibleBillCount - 1)) * (tall1x.sectionGapDp - OverviewWidgetLayoutSpec.SECTION_GAP_MAX_DP).coerceAtLeast(0f)
+            assertTrue(withoutSpreadHeight + extraRowNeeded > 495f - OverviewWidgetLayoutSpec.STANDARD_SAFETY_BUFFER_DP)
+        }
+
+        // Even taller widget (~600dp) fits all 5 whole bill rows without exceeding 5
+        val extraTall = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 600f,
+            fontScale = 1.0f,
+            availableBills = 5
+        )
+        assertEquals(5, extraTall.visibleBillCount)
+        assertTrue(extraTall.estimatedContentHeightDp <= 600f)
+        assertTrue(600f - extraTall.estimatedContentHeightDp <= 8f)
+
+        // 430x495 at 1.3x font scale also scales cleanly with zero clipping and no large bottom gap
+        val tall1_3x = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 495f,
+            fontScale = 1.3f,
+            availableBills = 5
+        )
+        assertEquals(OverviewWidgetTier.FULL, tall1_3x.tier)
+        assertTrue("Should scale up at 430x495 @ 1.3x (${tall1_3x.scale})", tall1_3x.scale > 1.25f)
+        assertTrue(tall1_3x.metricLabelSp >= 12f)
+        assertTrue(tall1_3x.estimatedContentHeightDp <= 495f)
+        assertTrue(495f - tall1_3x.estimatedContentHeightDp <= 8f)
+
+        // Narrow 360dp phone (~300dp widget) stretched tall to 495dp at 1.3x font scale never cuts off amounts
+        val narrowTall1_3x = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 495f,
+            fontScale = 1.3f,
+            availableBills = 5
+        )
+        assertEquals(OverviewWidgetTier.FULL, narrowTall1_3x.tier)
+        assertTrue(narrowTall1_3x.estimatedContentHeightDp <= 495f)
+        val innerWidth = 300f - 2f * narrowTall1_3x.outerHorizontalPadDp
+        val tileTextWidth = ((innerWidth - OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP) / 2f) -
+            (2f * narrowTall1_3x.tileHPadDp)
+        val longAmount = "-$12,345.67"
+        val fittedTileSp = WidgetTextSizing.fitMonospaceSp(
+            textLength = longAmount.length,
+            availableWidthDp = tileTextWidth,
+            maxSp = narrowTall1_3x.metricValueMaxSp,
+            minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
+            fontScale = 1.3f
+        )
+        assertTrue(
+            WidgetTextSizing.estimatedMonospaceWidthDp(longAmount.length, fittedTileSp, 1.3f) <= tileTextWidth + 0.5f
+        )
+    }
+
+    @Test
+    fun snapshotSavesUpToFiveBills_andHideAmountsMasksAllFiveBillsAndDescriptions() {
+        val sixBills = (1..6).map { idx ->
+            Transaction(
+                id = "bill-$idx",
+                name = "Bill $idx",
+                amount = 100.0 + idx * 11.11,
+                type = TransactionType.EXPENSE,
+                category = "Utilities",
+                date = "2027-01-0$idx",
+                isPaid = false,
+                recurrence = if (idx % 2 == 0) Recurrence.MONTHLY else Recurrence.NONE
+            )
+        }
+        val mapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = FinTrackSnapshot(
+                transactions = sixBills,
+                settings = FinTrackSettings(checkingBalance = 2500.0),
+                dashboardNetBalance = 420.0,
+                hasDashboardChecking = true
+            ),
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = 1_767_200_000_000L,
+            today = LocalDate.of(2026, 12, 31)
+        )
+
+        // Snapshot caps at 5 bills in date order
+        assertEquals(5, mapped.upcomingBills.size)
+        assertEquals(listOf("Bill 1", "Bill 2", "Bill 3", "Bill 4", "Bill 5"), mapped.upcomingBills.map { it.name })
+
+        // Hide amounts masks every single one of the 5 bills and never leaks their figures in descriptions
+        val hidden = WidgetPresentationMapper.buildOverview(mapped, hideAmounts = true)
+        assertEquals(5, hidden.bills.size)
+        assertEquals("$1,842.50", hidden.safeToSpendText)
+        assertEquals("$420.00", hidden.netBalanceText)
+        hidden.bills.forEachIndexed { index, bill ->
+            val rawAmt = mapped.upcomingBills[index].amount!!
+            assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, bill.amountText)
+            assertTrue(bill.contentDescription.contains("hidden", ignoreCase = true))
+            assertFalse(bill.contentDescription.contains(rawAmt.toInt().toString()))
+        }
     }
 
     @Test
@@ -572,9 +746,11 @@ class FinTrackWidgetTest {
                 widthDp = w,
                 heightDp = h,
                 fontScale = fs,
-                amountLength = amount.length
+                amountLength = amount.length,
+                netBalanceLength = "-$215.60".length
             )
             assertTrue("Add button must be >= 48dp", metrics.addButtonHeightDp >= 48f)
+            assertFalse("Smallest 2x2 must drop Net balance first", metrics.showNetBalance)
             assertTrue(
                 "2x2 height ${metrics.estimatedContentHeightDp}dp must fit inside ${h}dp @ ${fs}x",
                 metrics.estimatedContentHeightDp <= h + 0.5f
@@ -584,6 +760,88 @@ class FinTrackWidgetTest {
                 metrics.estimatedAmountWidthDp <= metrics.availableTextWidthDp + 0.5f
             )
         }
+    }
+
+    @Test
+    fun safeToSpend200x233Layout_scalesAmountAndLabelsAndShowsNetBalanceWithoutClipping() {
+        // 200dp wide x 233dp tall @ 1.0x with typical amount ($1,842.50) and negative Net balance (-$215.60)
+        val medium = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 200f,
+            heightDp = 233f,
+            fontScale = 1.0f,
+            amountLength = "$1,842.50".length,
+            netBalanceLength = "-$215.60".length
+        )
+        assertTrue("Add button must be >= 48dp", medium.addButtonHeightDp >= 48f)
+        assertTrue("Amount should scale up well above 18sp (${medium.amountSp})", medium.amountSp >= 28f)
+        assertTrue("Amount must cap at <= 40sp (${medium.amountSp})", medium.amountSp <= 40f)
+        assertTrue("Label should scale up towards 16sp (${medium.labelSp})", medium.labelSp >= 15f)
+        assertTrue("Label must cap at <= 16sp (${medium.labelSp})", medium.labelSp <= 16f)
+        assertEquals(medium.labelSp, medium.untilSp, 0.01f)
+        assertTrue("Net balance should show when room remains at 200x233", medium.showNetBalance)
+        assertEquals("Net balance", medium.netBalanceLabelText)
+        assertTrue(medium.estimatedContentHeightDp <= 233f)
+        assertTrue(medium.estimatedAmountWidthDp <= medium.availableTextWidthDp + 0.5f)
+        assertTrue(medium.estimatedNetBalanceRowWidthDp <= medium.availableTextWidthDp + 0.5f)
+
+        // Shorter amount ($95.00) at 200x233dp scales right up to ~40sp
+        val shortAmt = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 200f,
+            heightDp = 233f,
+            fontScale = 1.0f,
+            amountLength = "$95.00".length,
+            netBalanceLength = "$420.00".length
+        )
+        assertEquals(40f, shortAmt.amountSp, 0.5f)
+        assertTrue(shortAmt.showNetBalance)
+        assertTrue(shortAmt.estimatedContentHeightDp <= 233f)
+
+        // Long amounts (-$12,345.67 for both Safe to Spend and Net balance) at 200x233dp @ 1.3x never clip
+        val longAt1_3x = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 200f,
+            heightDp = 233f,
+            fontScale = 1.3f,
+            amountLength = "-$12,345.67".length,
+            netBalanceLength = "-$12,345.67".length
+        )
+        assertTrue("Add button must be >= 48dp", longAt1_3x.addButtonHeightDp >= 48f)
+        assertTrue(longAt1_3x.estimatedContentHeightDp <= 233f)
+        assertTrue(longAt1_3x.estimatedAmountWidthDp <= longAt1_3x.availableTextWidthDp + 0.5f)
+        if (longAt1_3x.showNetBalance) {
+            assertTrue(longAt1_3x.estimatedNetBalanceRowWidthDp <= longAt1_3x.availableTextWidthDp + 0.5f)
+        }
+
+        // Narrow 360dp phone (148dp widget width) stretched tall to 233dp @ 1.3x with -$12,345.67 never clips
+        val narrowTall1_3x = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 148f,
+            heightDp = 233f,
+            fontScale = 1.3f,
+            amountLength = "-$12,345.67".length,
+            netBalanceLength = "-$12,345.67".length
+        )
+        assertTrue(narrowTall1_3x.estimatedContentHeightDp <= 233f)
+        assertTrue(narrowTall1_3x.estimatedAmountWidthDp <= narrowTall1_3x.availableTextWidthDp + 0.5f)
+        if (narrowTall1_3x.showNetBalance) {
+            assertTrue(narrowTall1_3x.estimatedNetBalanceRowWidthDp <= narrowTall1_3x.availableTextWidthDp + 0.5f)
+        }
+
+        // Net balance on Safe to Spend stays visible even when Hide amounts is on, and shows dash when missing
+        val readyWithNet = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 1842.50,
+            nextPayday = "2026-12-24",
+            netBalance = -215.60
+        )
+        val safePresentation = WidgetPresentationMapper.buildSafeToSpend(readyWithNet)
+        assertEquals("-$215.60", safePresentation.netBalanceText)
+        assertTrue(safePresentation.netBalanceIsNegative)
+        assertTrue(safePresentation.netBalanceContentDescription.contains("-$215.60"))
+        assertNotEquals(WidgetPresentationMapper.MASKED_AMOUNT, safePresentation.netBalanceText)
+
+        val missingNet = WidgetPresentationMapper.buildSafeToSpend(readyWithNet.copy(netBalance = null))
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, missingNet.netBalanceText)
+        assertFalse(missingNet.netBalanceIsNegative)
+        assertNotEquals("$0.00", missingNet.netBalanceText)
     }
 
     @Test
