@@ -325,4 +325,55 @@ class FinTrackRepositoryTest {
         assertEquals(200.0, repo.snapshot.value.creditCards.first { it.id == "card-1" }.currentBalance, 0.001)
         assertTrue(repo.snapshot.value.transactions.any { it.id == "tx-hist-1" })
     }
+
+    @Test
+    fun mergeRemoteSnapshot_onlyPreservesSavedMonthlyTotalsWhenMonthMatchesCurrentMonth() = runBlocking {
+        val dec2026 = java.time.YearMonth.of(2026, 12)
+        val jan2027 = java.time.YearMonth.of(2027, 1)
+
+        val initialDec = baseSnapshot().copy(
+            dashboardMonthIncome = 2100.00,
+            dashboardMonthSpending = 1990.11,
+            dashboardMonthSummaryMonth = "2026-12"
+        )
+        val (repo, _) = newRepo(initialDec)
+
+        // Same month (Dec 2026) with missing remote summary -> preserves Dec totals
+        repo.mergeRemoteSnapshot(FinTrackSnapshot(), currentMonth = dec2026)
+        assertEquals(2100.00, repo.snapshot.value.dashboardMonthIncome!!, 0.001)
+        assertEquals(1990.11, repo.snapshot.value.dashboardMonthSpending!!, 0.001)
+        assertEquals("2026-12", repo.snapshot.value.dashboardMonthSummaryMonth)
+
+        // New month (Jan 2027) with missing remote summary -> clears Dec totals instead of reusing them
+        repo.mergeRemoteSnapshot(FinTrackSnapshot(), currentMonth = jan2027)
+        assertEquals(null, repo.snapshot.value.dashboardMonthIncome)
+        assertEquals(null, repo.snapshot.value.dashboardMonthSpending)
+        assertEquals(null, repo.snapshot.value.dashboardMonthSummaryMonth)
+
+        // Legacy data without month tag -> never preserved on missing remote summary
+        val (legacyRepo, _) = newRepo(
+            baseSnapshot().copy(
+                dashboardMonthIncome = 2100.00,
+                dashboardMonthSpending = 1990.11,
+                dashboardMonthSummaryMonth = null
+            )
+        )
+        legacyRepo.mergeRemoteSnapshot(FinTrackSnapshot(), currentMonth = dec2026)
+        assertEquals(null, legacyRepo.snapshot.value.dashboardMonthIncome)
+        assertEquals(null, legacyRepo.snapshot.value.dashboardMonthSpending)
+        assertEquals(null, legacyRepo.snapshot.value.dashboardMonthSummaryMonth)
+
+        // New month (Jan 2027) with fresh remote summary -> stores Jan totals and "2027-01"
+        repo.mergeRemoteSnapshot(
+            FinTrackSnapshot(
+                dashboardMonthIncome = 1750.00,
+                dashboardMonthSpending = 310.00,
+                dashboardMonthSummaryMonth = "2027-01"
+            ),
+            currentMonth = jan2027
+        )
+        assertEquals(1750.00, repo.snapshot.value.dashboardMonthIncome!!, 0.001)
+        assertEquals(310.00, repo.snapshot.value.dashboardMonthSpending!!, 0.001)
+        assertEquals("2027-01", repo.snapshot.value.dashboardMonthSummaryMonth)
+    }
 }

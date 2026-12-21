@@ -40,6 +40,7 @@ import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.time.YearMonth
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -160,11 +161,28 @@ class FinTrackRepository internal constructor(
     fun mergeRemoteSnapshot(
         remote: FinTrackSnapshot,
         preservePendingIds: Set<String> = emptySet(),
-        pendingApplyBalanceIds: Set<String> = preservePendingIds
+        pendingApplyBalanceIds: Set<String> = preservePendingIds,
+        currentMonth: YearMonth = FormatUtils.torontoYearMonth()
     ) {
         mutate { current ->
             val local = current.settings
+            val targetMonthKey = remote.dashboardMonthSummaryMonth ?: currentMonth.toString()
+            val canPreserveCurrentSummary =
+                current.dashboardMonthSummaryMonth != null &&
+                    current.dashboardMonthSummaryMonth == targetMonthKey
+            val mergedMonthIncome = remote.dashboardMonthIncome
+                ?: if (canPreserveCurrentSummary) current.dashboardMonthIncome else null
+            val mergedMonthSpending = remote.dashboardMonthSpending
+                ?: if (canPreserveCurrentSummary) current.dashboardMonthSpending else null
+            val mergedSummaryMonth = if (mergedMonthIncome != null || mergedMonthSpending != null) {
+                targetMonthKey
+            } else {
+                null
+            }
             var merged = remote.copy(
+                dashboardMonthIncome = mergedMonthIncome,
+                dashboardMonthSpending = mergedMonthSpending,
+                dashboardMonthSummaryMonth = mergedSummaryMonth,
                 settings = remote.settings.copy(
                     budgetWarningThresholdPercent = local.budgetWarningThresholdPercent,
                     budgetNotificationsEnabled = local.budgetNotificationsEnabled,

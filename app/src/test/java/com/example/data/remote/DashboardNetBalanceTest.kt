@@ -138,4 +138,70 @@ class DashboardNetBalanceTest {
         val emptyDto = json.decodeFromString<DashboardResponseDto>("{}")
         assertNull(FinTrackParityParsers.computeDashboardNetBalance(emptyDto.monthlySummary))
     }
+
+    @Test
+    fun parseDashboardMonthlyIncomeAndSpending_handlesNumbersStringsZeroAndMissingValues() {
+        val numericDto = json.decodeFromString<DashboardResponseDto>(
+            """
+            {
+              "monthlySummary": {
+                "totalIncome": 4200.5,
+                "totalSpending": "1990.11"
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(4200.50, FinTrackParityParsers.parseDashboardMonthIncome(numericDto.monthlySummary)!!, 0.0001)
+        assertEquals(1990.11, FinTrackParityParsers.parseDashboardMonthSpending(numericDto.monthlySummary)!!, 0.0001)
+
+        val zeroDto = json.decodeFromString<DashboardResponseDto>(
+            """
+            {
+              "monthlySummary": {
+                "totalIncome": 0,
+                "totalSpending": "0.00"
+              }
+            }
+            """.trimIndent()
+        )
+        assertEquals(0.0, FinTrackParityParsers.parseDashboardMonthIncome(zeroDto.monthlySummary)!!, 0.0)
+        assertEquals(0.0, FinTrackParityParsers.parseDashboardMonthSpending(zeroDto.monthlySummary)!!, 0.0)
+
+        val missingFieldsDto = json.decodeFromString<DashboardResponseDto>(
+            """
+            {
+              "monthlySummary": {
+                "netFlow": 125.00
+              }
+            }
+            """.trimIndent()
+        )
+        assertNull(FinTrackParityParsers.parseDashboardMonthIncome(missingFieldsDto.monthlySummary))
+        assertNull(FinTrackParityParsers.parseDashboardMonthSpending(missingFieldsDto.monthlySummary))
+
+        val nullFieldsDto = json.decodeFromString<DashboardResponseDto>(
+            """
+            {
+              "monthlySummary": {
+                "totalIncome": null,
+                "totalSpending": null
+              }
+            }
+            """.trimIndent()
+        )
+        assertNull(FinTrackParityParsers.parseDashboardMonthIncome(nullFieldsDto.monthlySummary))
+        assertNull(FinTrackParityParsers.parseDashboardMonthSpending(nullFieldsDto.monthlySummary))
+        assertNull(FinTrackParityParsers.parseDashboardMonthIncome(null))
+        assertNull(FinTrackParityParsers.parseDashboardMonthSpending(null))
+        assertNull(
+            FinTrackParityParsers.parseDashboardMonthIncome(
+                MonthlySummaryDto(totalIncome = Double.NaN, totalSpending = Double.POSITIVE_INFINITY)
+            )
+        )
+        assertNull(
+            FinTrackParityParsers.parseDashboardMonthSpending(
+                MonthlySummaryDto(totalIncome = Double.NaN, totalSpending = Double.POSITIVE_INFINITY)
+            )
+        )
+    }
 }

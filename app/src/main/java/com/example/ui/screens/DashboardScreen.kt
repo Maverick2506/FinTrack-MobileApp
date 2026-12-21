@@ -606,6 +606,17 @@ fun DashboardScreen(
         // Clean Monthly Cash Flow Strip
         item {
             StaggeredEntryContainer(index = 1) {
+                val cashFlowDisplay = resolveHomeMonthlyCashFlow(
+                    isSignedIn = connectionState.authMode == AuthMode.CONNECTED,
+                    selectedMonth = uiState.selectedMonth,
+                    currentTorontoMonth = FormatUtils.torontoYearMonth(),
+                    snapshot = uiState.snapshot,
+                    localMonthIncome = uiState.monthIncome,
+                    localMonthExpenses = uiState.monthExpenses
+                )
+                val displayIncome = cashFlowDisplay.income
+                val displayExpenses = cashFlowDisplay.expenses
+                val displayNet = cashFlowDisplay.net
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(title = "${FormatUtils.formatYearMonthShort(uiState.selectedMonth)} cash flow")
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
@@ -616,35 +627,65 @@ fun DashboardScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Income", style = MaterialTheme.typography.bodySmall, color = Zinc500)
                                 Spacer(Modifier.height(4.dp))
-                                AnimatedCurrencyText(
-                                    amount = uiState.monthIncome,
-                                    prefix = "+",
-                                    showCents = false,
-                                    color = Emerald400,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                                if (displayIncome != null) {
+                                    AnimatedCurrencyText(
+                                        amount = kotlin.math.abs(displayIncome),
+                                        prefix = "+",
+                                        showCents = false,
+                                        color = Emerald400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_income_value")
+                                    )
+                                } else {
+                                    MoneyText(
+                                        text = "—",
+                                        color = Zinc400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_income_value")
+                                    )
+                                }
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Expenses", style = MaterialTheme.typography.bodySmall, color = Zinc500)
                                 Spacer(Modifier.height(4.dp))
-                                AnimatedCurrencyText(
-                                    amount = uiState.monthExpenses,
-                                    prefix = "-",
-                                    showCents = false,
-                                    color = Rose400,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                                if (displayExpenses != null) {
+                                    AnimatedCurrencyText(
+                                        amount = kotlin.math.abs(displayExpenses),
+                                        prefix = "-",
+                                        showCents = false,
+                                        color = Rose400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
+                                    )
+                                } else {
+                                    MoneyText(
+                                        text = "—",
+                                        color = Zinc400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
+                                    )
+                                }
                             }
                             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                                 Text("Net", style = MaterialTheme.typography.bodySmall, color = Zinc500)
                                 Spacer(Modifier.height(4.dp))
-                                AnimatedCurrencyText(
-                                    amount = uiState.monthNet,
-                                    signed = true,
-                                    showCents = false,
-                                    color = if (uiState.monthNet >= 0) Zinc100 else Rose400,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                                if (displayNet != null) {
+                                    AnimatedCurrencyText(
+                                        amount = displayNet,
+                                        signed = true,
+                                        showCents = false,
+                                        color = if (displayNet >= 0) Zinc100 else Rose400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_net_value")
+                                    )
+                                } else {
+                                    MoneyText(
+                                        text = "—",
+                                        color = Zinc400,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.testTag("dashboard_cashflow_net_value")
+                                    )
+                                }
                             }
                         }
                     }
@@ -1524,6 +1565,49 @@ internal fun DashboardNetBalanceSummary(
             color = Zinc500
         )
     }
+}
+
+internal data class HomeMonthlyCashFlowDisplay(
+    val income: Double?,
+    val expenses: Double?,
+    val net: Double?
+)
+
+internal fun resolveHomeMonthlyCashFlow(
+    isSignedIn: Boolean,
+    selectedMonth: java.time.YearMonth,
+    currentTorontoMonth: java.time.YearMonth,
+    snapshot: com.example.data.model.FinTrackSnapshot,
+    localMonthIncome: Double,
+    localMonthExpenses: Double
+): HomeMonthlyCashFlowDisplay {
+    val useServerTotals = isSignedIn && selectedMonth == currentTorontoMonth
+    if (!useServerTotals) {
+        return HomeMonthlyCashFlowDisplay(
+            income = localMonthIncome,
+            expenses = localMonthExpenses,
+            net = localMonthIncome - localMonthExpenses
+        )
+    }
+    val matchesCurrentMonth =
+        snapshot.dashboardMonthSummaryMonth != null &&
+            snapshot.dashboardMonthSummaryMonth == currentTorontoMonth.toString()
+    val income = if (matchesCurrentMonth) {
+        snapshot.dashboardMonthIncome?.takeIf { it.isFinite() }
+    } else {
+        null
+    }
+    val expenses = if (matchesCurrentMonth) {
+        snapshot.dashboardMonthSpending?.takeIf { it.isFinite() }
+    } else {
+        null
+    }
+    val net = if (income != null && expenses != null) income - expenses else null
+    return HomeMonthlyCashFlowDisplay(
+        income = income,
+        expenses = expenses,
+        net = net
+    )
 }
 
 

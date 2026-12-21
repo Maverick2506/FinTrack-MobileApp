@@ -44,6 +44,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.example.R
 import com.example.data.remote.SecureAuthStore
+import com.example.domain.FormatUtils
 
 class FinTrackOverviewWidget : GlanceAppWidget() {
 
@@ -56,8 +57,13 @@ class FinTrackOverviewWidget : GlanceAppWidget() {
         provideContent {
             val snapshot by store.snapshotFlow.collectAsState()
             val hideAmounts by store.hideAmountsFlow.collectAsState()
-            val presentation = remember(snapshot, hideAmounts) {
-                WidgetPresentationMapper.buildOverview(snapshot, hideAmounts)
+            val currentTorontoMonth = FormatUtils.torontoYearMonth()
+            val presentation = remember(snapshot, hideAmounts, currentTorontoMonth) {
+                WidgetPresentationMapper.buildOverview(
+                    snapshot = snapshot,
+                    hideAmounts = hideAmounts,
+                    currentMonth = currentTorontoMonth
+                )
             }
             OverviewWidgetContent(presentation = presentation)
         }

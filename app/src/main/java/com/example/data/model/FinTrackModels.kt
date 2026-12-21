@@ -299,5 +299,8 @@ data class FinTrackSnapshot(
     val rules: List<CategoryRule> = emptyList(),
     val settings: FinTrackSettings = FinTrackSettings(),
     val dashboardNetBalance: Double? = null,
+    val dashboardMonthIncome: Double? = null,
+    val dashboardMonthSpending: Double? = null,
+    val dashboardMonthSummaryMonth: String? = null,
     val hasDashboardChecking: Boolean = true
 )

@@ -1178,6 +1178,20 @@ object FinTrackParityParsers {
         return if (rounded == 0.0) 0.0 else rounded
     }
 
+    fun parseDashboardMonthIncome(summary: MonthlySummaryDto?): Double? {
+        val value = summary?.totalIncome ?: return null
+        if (!value.isFinite()) return null
+        val rounded = round(value * 100.0) / 100.0
+        return if (rounded == 0.0) 0.0 else rounded
+    }
+
+    fun parseDashboardMonthSpending(summary: MonthlySummaryDto?): Double? {
+        val value = summary?.totalSpending ?: return null
+        if (!value.isFinite()) return null
+        val rounded = round(value * 100.0) / 100.0
+        return if (rounded == 0.0) 0.0 else rounded
+    }
+
     private fun JsonObject.str(vararg keys: String): String? {
         for (k in keys) {
             val v = (this[k] as? JsonPrimitive)?.contentOrNull?.trim()

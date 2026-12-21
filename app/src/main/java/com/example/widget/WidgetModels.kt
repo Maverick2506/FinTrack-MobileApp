@@ -45,6 +45,7 @@ data class WidgetSnapshot(
     val debtsOwed: Double? = null,
     val monthIncome: Double? = null,
     val monthExpenses: Double? = null,
+    val monthSummaryMonth: String? = null,
     val upcomingBills: List<WidgetBillItem> = emptyList(),
     val updatedAtEpochMillis: Long? = null
 )
@@ -866,18 +867,32 @@ object WidgetSnapshotMapper {
         updatedAtEpochMillis: Long,
         today: LocalDate = FormatUtils.torontoToday(),
         currentMonth: YearMonth = YearMonth.from(today),
-        checkingAvailable: Boolean = snapshot.hasDashboardChecking
+        checkingAvailable: Boolean = snapshot.hasDashboardChecking,
+        previousSnapshot: WidgetSnapshot? = null
     ): WidgetSnapshot {
         val activeTx = snapshot.transactions.filter { it.deletedAt == null }
-        val ymPrefix = currentMonth.toString()
-        val monthTx = activeTx.filter { it.date.startsWith(ymPrefix) }
+        val currentMonthKey = currentMonth.toString()
+        val snapshotSummaryMatchesMonth =
+            snapshot.dashboardMonthSummaryMonth != null &&
+                snapshot.dashboardMonthSummaryMonth == currentMonthKey
+        val previousReadyMatchesMonth =
+            previousSnapshot?.status == WidgetStatus.READY &&
+                previousSnapshot.monthSummaryMonth != null &&
+                previousSnapshot.monthSummaryMonth == currentMonthKey
 
-        val monthIncome = monthTx
-            .filter { it.type == TransactionType.INCOME && !it.isAdjustment() }
-            .sumOf { it.amount }
-        val monthExpenses = monthTx
-            .filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() }
-            .sumOf { it.amount }
+        val monthIncome = (if (snapshotSummaryMatchesMonth) snapshot.dashboardMonthIncome else null)
+            ?.takeIf { it.isFinite() }
+            ?: (if (previousReadyMatchesMonth) previousSnapshot?.monthIncome else null)
+                ?.takeIf { it.isFinite() }
+        val monthExpenses = (if (snapshotSummaryMatchesMonth) snapshot.dashboardMonthSpending else null)
+            ?.takeIf { it.isFinite() }
+            ?: (if (previousReadyMatchesMonth) previousSnapshot?.monthExpenses else null)
+                ?.takeIf { it.isFinite() }
+        val monthSummaryMonth = if (monthIncome != null || monthExpenses != null) {
+            currentMonthKey
+        } else {
+            null
+        }
 
         val upcomingBills = activeTx
             .asSequence()
@@ -922,6 +937,7 @@ object WidgetSnapshotMapper {
             debtsOwed = debtsOwed,
             monthIncome = monthIncome,
             monthExpenses = monthExpenses,
+            monthSummaryMonth = monthSummaryMonth,
             upcomingBills = upcomingBills,
             updatedAtEpochMillis = updatedAtEpochMillis
         )
@@ -972,7 +988,8 @@ object WidgetPresentationMapper {
     fun buildOverview(
         snapshot: WidgetSnapshot,
         hideAmounts: Boolean,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        currentMonth: YearMonth = FormatUtils.torontoYearMonth()
     ): OverviewWidgetPresentation {
         val statusMsg = when (snapshot.status) {
             WidgetStatus.NO_DATA -> OPEN_FINTRACK_MESSAGE
@@ -1011,10 +1028,16 @@ object WidgetPresentationMapper {
         val debtsText = formatHideableAmount(snapshot.debtsOwed, hideAmounts)
         val debtsDesc = buildHideableContentDescription("Debts owed", debtsText, hideAmounts)
 
-        val inText = formatHideableAmount(snapshot.monthIncome, hideAmounts, prefix = "+")
+        val summaryMatchesCurrentMonth =
+            snapshot.monthSummaryMonth != null &&
+                snapshot.monthSummaryMonth == currentMonth.toString()
+        val displayMonthIncome = if (summaryMatchesCurrentMonth) snapshot.monthIncome else null
+        val displayMonthExpenses = if (summaryMatchesCurrentMonth) snapshot.monthExpenses else null
+
+        val inText = formatHideableAmount(displayMonthIncome, hideAmounts, prefix = "+")
         val inDesc = buildHideableContentDescription("This month money in", inText, hideAmounts)
 
-        val outText = formatHideableAmount(snapshot.monthExpenses, hideAmounts, prefix = "-")
+        val outText = formatHideableAmount(displayMonthExpenses, hideAmounts, prefix = "-")
         val outDesc = buildHideableContentDescription("This month money out", outText, hideAmounts)
 
         val bills = snapshot.upcomingBills

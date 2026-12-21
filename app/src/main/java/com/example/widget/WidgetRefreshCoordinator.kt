@@ -97,13 +97,15 @@ class WidgetRefreshCoordinator(
         }
 
         val today = todayProvider()
+        val previousWidgetSnapshot = widgetStore.readSnapshot()
         val widgetSnapshot = WidgetSnapshotMapper.fromSnapshot(
             snapshot = remoteSnapshot,
             serverForecast = forecastResult.getOrNull(),
             updatedAtEpochMillis = clock(),
             today = today,
             currentMonth = currentMonthProvider(),
-            checkingAvailable = remoteSnapshot.hasDashboardChecking
+            checkingAvailable = remoteSnapshot.hasDashboardChecking,
+            previousSnapshot = previousWidgetSnapshot
         )
 
         // Final session check immediately before persisting to the widget store.

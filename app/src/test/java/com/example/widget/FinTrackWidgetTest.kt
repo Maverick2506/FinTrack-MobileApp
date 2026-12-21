@@ -204,6 +204,9 @@ class FinTrackWidgetTest {
             forecastBuffer = 200.0
         ),
         dashboardNetBalance = -215.60,
+        dashboardMonthIncome = 4200.00,
+        dashboardMonthSpending = 320.50,
+        dashboardMonthSummaryMonth = "2026-12",
         hasDashboardChecking = true
     )
 
@@ -239,7 +242,8 @@ class FinTrackWidgetTest {
         assertEquals(425.40, mapped.cardsOwed!!, 0.001)
         assertEquals(4500.00, mapped.debtsOwed!!, 0.001)
         assertEquals(4200.00, mapped.monthIncome!!, 0.001)
-        assertEquals(680.49, mapped.monthExpenses!!, 0.001) // 320.50 + 89.99 + 215.00 + 55.00
+        assertEquals(320.50, mapped.monthExpenses!!, 0.001) // Server totalSpending, excluding unpaid future bills
+        assertEquals("2026-12", mapped.monthSummaryMonth)
         assertEquals(updatedAt, mapped.updatedAtEpochMillis)
 
         assertEquals(3, mapped.upcomingBills.size)
@@ -263,7 +267,8 @@ class FinTrackWidgetTest {
         val presentation = WidgetPresentationMapper.buildOverview(
             snapshot = mapped,
             hideAmounts = false,
-            zoneId = ZoneId.of("America/Toronto")
+            zoneId = ZoneId.of("America/Toronto"),
+            currentMonth = YearMonth.of(2026, 12)
         )
         assertEquals("$1,842.50", presentation.safeToSpendText)
         assertEquals("Next payday Dec 24", presentation.nextPaydayText)
@@ -273,7 +278,7 @@ class FinTrackWidgetTest {
         assertEquals("$425.40", presentation.cardsOwedText)
         assertEquals("$4,500.00", presentation.debtsOwedText)
         assertEquals("+$4,200.00", presentation.monthInText)
-        assertEquals("-$680.49", presentation.monthOutText)
+        assertEquals("-$320.50", presentation.monthOutText)
         assertEquals("Updated 9:30 AM", presentation.updatedText)
         assertEquals("Open Quick Add in FinTrack", presentation.addButtonContentDescription)
 
@@ -344,6 +349,9 @@ class FinTrackWidgetTest {
             ),
             settings = FinTrackSettings(checkingBalance = 2500.0),
             dashboardNetBalance = 600.0,
+            dashboardMonthIncome = 3000.00,
+            dashboardMonthSpending = 120.00,
+            dashboardMonthSummaryMonth = "2026-12",
             hasDashboardChecking = true
         )
 
@@ -361,8 +369,8 @@ class FinTrackWidgetTest {
         assertEquals("2027-01-01", mappedWithToday.upcomingBills[1].date)
         assertEquals("Hydro", mappedWithToday.upcomingBills[2].name)
         assertEquals("2027-01-05", mappedWithToday.upcomingBills[2].date)
-        // Month expenses remain strictly scoped to December (120 + 65 = 185, NOT Jan bills)
-        assertEquals(185.00, mappedWithToday.monthExpenses!!, 0.001)
+        // Month expenses come from server totalSpending (120.00), NOT unpaid Dec 31 or Jan bills
+        assertEquals(120.00, mappedWithToday.monthExpenses!!, 0.001)
 
         // Case B: Dec 31 bill is already paid -> rolls directly into next month's Jan 1 & Jan 5 bills
         val snapshotAllDecPaid = snapshot.copy(
@@ -450,7 +458,8 @@ class FinTrackWidgetTest {
         val hidden = WidgetPresentationMapper.buildOverview(
             snapshot = snapshot,
             hideAmounts = true,
-            zoneId = ZoneId.of("America/Toronto")
+            zoneId = ZoneId.of("America/Toronto"),
+            currentMonth = YearMonth.of(2026, 12)
         )
 
         // Safe to Spend and Net balance STAY visible
@@ -478,7 +487,7 @@ class FinTrackWidgetTest {
             hidden.bills[0].contentDescription,
             hidden.bills[1].contentDescription
         )
-        val secretNumbers = listOf("3,410", "425", "4,500", "4,200", "680", "89.99", "215")
+        val secretNumbers = listOf("3,410", "425", "4,500", "4,200", "320.50", "89.99", "215")
         hiddenDescriptions.forEach { desc ->
             assertTrue("Expected hidden description to mention hidden: $desc", desc.contains("hidden", ignoreCase = true))
             secretNumbers.forEach { secret ->
@@ -1142,5 +1151,439 @@ class FinTrackWidgetTest {
 
         val pi = WidgetIntents.createImmutablePendingIntent(context, WidgetIntents.DEST_QUICK_ADD)
         assertEquals(context.packageName, pi.creatorPackage)
+    }
+
+    @Test
+    fun widgetInAndOut_matchServerTotalsAndIgnoreUnpaidFutureBillsAndFutureIncome() {
+        val snapshot = FinTrackSnapshot(
+            transactions = listOf(
+                // Cleared spending so far this month: $1,990.11
+                Transaction(
+                    id = "exp-cleared",
+                    name = "Rent & Groceries",
+                    amount = 1990.11,
+                    type = TransactionType.EXPENSE,
+                    category = "Housing",
+                    date = "2026-12-10",
+                    isPaid = true
+                ),
+                // Unpaid future bills later this month totaling $204.64 (must NOT be added to Out)
+                Transaction(
+                    id = "bill-gym",
+                    name = "Gym",
+                    amount = 54.99,
+                    type = TransactionType.EXPENSE,
+                    category = "Fitness",
+                    date = "2026-12-22",
+                    isPaid = false,
+                    recurrence = Recurrence.MONTHLY
+                ),
+                Transaction(
+                    id = "bill-rogers",
+                    name = "Rogers",
+                    amount = 74.66,
+                    type = TransactionType.EXPENSE,
+                    category = "Utilities",
+                    date = "2026-12-23",
+                    isPaid = false,
+                    recurrence = Recurrence.MONTHLY
+                ),
+                Transaction(
+                    id = "bill-bus",
+                    name = "Bus Pass",
+                    amount = 65.00,
+                    type = TransactionType.EXPENSE,
+                    category = "Transit",
+                    date = "2026-12-25",
+                    isPaid = false,
+                    recurrence = Recurrence.MONTHLY
+                ),
+                Transaction(
+                    id = "bill-prime",
+                    name = "Prime Video",
+                    amount = 9.99,
+                    type = TransactionType.EXPENSE,
+                    category = "Subscriptions",
+                    date = "2026-12-27",
+                    isPaid = false,
+                    recurrence = Recurrence.MONTHLY
+                ),
+                // Cleared income so far this month: $2,100.00
+                Transaction(
+                    id = "inc-cleared",
+                    name = "Paycheque 1",
+                    amount = 2100.00,
+                    type = TransactionType.INCOME,
+                    category = "Salary",
+                    date = "2026-12-12",
+                    isPaid = true
+                ),
+                // Income dated later this month: $2,100.00 (must NOT be added to In)
+                Transaction(
+                    id = "inc-future",
+                    name = "Paycheque 2",
+                    amount = 2100.00,
+                    type = TransactionType.INCOME,
+                    category = "Salary",
+                    date = "2026-12-26",
+                    isPaid = false
+                )
+            ),
+            settings = FinTrackSettings(checkingBalance = 3410.25, forecastBuffer = 200.0),
+            dashboardNetBalance = 412.50,
+            dashboardMonthIncome = 2100.00,
+            dashboardMonthSpending = 1990.11,
+            dashboardMonthSummaryMonth = "2026-12",
+            hasDashboardChecking = true
+        )
+
+        val mapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = snapshot,
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20),
+            currentMonth = YearMonth.of(2026, 12)
+        )
+
+        // Out equals server totalSpending ($1,990.11), NOT sum of all Dec expenses ($2,194.75)
+        assertEquals(1990.11, mapped.monthExpenses!!, 0.001)
+        // In equals server totalIncome ($2,100.00), NOT sum of all Dec income ($4,200.00)
+        assertEquals(2100.00, mapped.monthIncome!!, 0.001)
+        assertEquals("2026-12", mapped.monthSummaryMonth)
+        // Upcoming unpaid bills list is unaffected and still contains all 4 unpaid future bills
+        assertEquals(4, mapped.upcomingBills.size)
+
+        val visible = WidgetPresentationMapper.buildOverview(
+            snapshot = mapped,
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12)
+        )
+        assertEquals("+$2,100.00", visible.monthInText)
+        assertEquals("-$1,990.11", visible.monthOutText)
+
+        // Hide amounts still masks both In and Out
+        val hidden = WidgetPresentationMapper.buildOverview(
+            snapshot = mapped,
+            hideAmounts = true,
+            currentMonth = YearMonth.of(2026, 12)
+        )
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.monthInText)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.monthOutText)
+        assertFalse(hidden.monthInContentDescription.contains("2,100"))
+        assertFalse(hidden.monthOutContentDescription.contains("1,990"))
+    }
+
+    @Test
+    fun missingServerMonthlySummary_keepsLastSavedTotalsOrShowsDashNeverSumsTransactions() = runTest {
+        val dec2026 = YearMonth.of(2026, 12)
+        val txOnlySnapshot = sampleFinTrackSnapshot().copy(
+            dashboardMonthIncome = null,
+            dashboardMonthSpending = null,
+            dashboardMonthSummaryMonth = null
+        )
+
+        // 1) Never had server totals -> stays null and displays dash, NEVER sums transactions
+        val firstMapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = txOnlySnapshot,
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20),
+            currentMonth = dec2026,
+            previousSnapshot = WidgetSnapshot(status = WidgetStatus.NO_DATA)
+        )
+        assertNull(firstMapped.monthIncome)
+        assertNull(firstMapped.monthExpenses)
+        assertNull(firstMapped.monthSummaryMonth)
+        val firstPresentation = WidgetPresentationMapper.buildOverview(
+            snapshot = firstMapped,
+            hideAmounts = false,
+            currentMonth = dec2026
+        )
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, firstPresentation.monthInText)
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, firstPresentation.monthOutText)
+        assertNotEquals("$0.00", firstPresentation.monthInText)
+        assertNotEquals("$0.00", firstPresentation.monthOutText)
+
+        // 2) Previously saved server totals exist for the SAME month -> background refresh with missing summary keeps them
+        val previousReady = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 1500.00,
+            monthIncome = 2100.00,
+            monthExpenses = 1990.11,
+            monthSummaryMonth = "2026-12",
+            updatedAtEpochMillis = 1_766_000_000_000L
+        )
+        val store = FakeWidgetStorage(initialSnapshot = previousReady)
+        val coordinator = WidgetRefreshCoordinator(
+            currentSessionToken = { "session-token-1" },
+            fetchRemoteSnapshot = { Result.success(txOnlySnapshot) },
+            fetchServerForecast = { Result.success(sampleServerForecast()) },
+            widgetStore = store,
+            onWidgetsUpdated = {},
+            onCancelScheduledWork = {},
+            todayProvider = { LocalDate.of(2026, 12, 20) }
+        )
+        val outcome = coordinator.refresh()
+        assertEquals(WidgetRefreshOutcome.UPDATED, outcome)
+        assertEquals(2100.00, store.snapshot.monthIncome!!, 0.001)
+        assertEquals(1990.11, store.snapshot.monthExpenses!!, 0.001)
+        assertEquals("2026-12", store.snapshot.monthSummaryMonth)
+        val keptPresentation = WidgetPresentationMapper.buildOverview(
+            snapshot = store.snapshot,
+            hideAmounts = false,
+            currentMonth = dec2026
+        )
+        assertEquals("+$2,100.00", keptPresentation.monthInText)
+        assertEquals("-$1,990.11", keptPresentation.monthOutText)
+
+        // 3) Partial summary for the SAME month: new totalIncome arrives, totalSpending missing -> updates In, keeps saved Out
+        val partialRemote = txOnlySnapshot.copy(
+            dashboardMonthIncome = 3500.00,
+            dashboardMonthSpending = null,
+            dashboardMonthSummaryMonth = "2026-12"
+        )
+        val partialMapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = partialRemote,
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T15:00:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20),
+            currentMonth = dec2026,
+            previousSnapshot = store.snapshot
+        )
+        assertEquals(3500.00, partialMapped.monthIncome!!, 0.001)
+        assertEquals(1990.11, partialMapped.monthExpenses!!, 0.001)
+        assertEquals("2026-12", partialMapped.monthSummaryMonth)
+
+        // 4) Non-READY previous snapshot (e.g. SESSION_EXPIRED) does not carry forward stale totals
+        val expiredPrevious = WidgetSnapshot(
+            status = WidgetStatus.SESSION_EXPIRED,
+            monthIncome = 2100.00,
+            monthExpenses = 1990.11,
+            monthSummaryMonth = "2026-12"
+        )
+        val afterExpiredMapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = txOnlySnapshot,
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T16:00:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20),
+            currentMonth = dec2026,
+            previousSnapshot = expiredPrevious
+        )
+        assertNull(afterExpiredMapped.monthIncome)
+        assertNull(afterExpiredMapped.monthExpenses)
+        assertNull(afterExpiredMapped.monthSummaryMonth)
+    }
+
+    @Test
+    fun monthRolloverAndMissingMonthTag_showDashOnWidgetAndHomeUntilNewMonthRefreshSucceeds() = runTest {
+        val dec2026 = YearMonth.of(2026, 12)
+        val jan2027 = YearMonth.of(2027, 1)
+        val jan1 = LocalDate.of(2027, 1, 1)
+
+        val savedDecAppSnapshot = sampleFinTrackSnapshot().copy(
+            transactions = sampleFinTrackSnapshot().transactions + listOf(
+                Transaction(
+                    id = "jan-inc",
+                    name = "Jan Bonus",
+                    amount = 500.00,
+                    type = TransactionType.INCOME,
+                    category = "Salary",
+                    date = "2027-01-01",
+                    isPaid = true
+                ),
+                Transaction(
+                    id = "jan-exp",
+                    name = "Jan Coffee",
+                    amount = 18.50,
+                    type = TransactionType.EXPENSE,
+                    category = "Food & Drink",
+                    date = "2027-01-01",
+                    isPaid = true
+                )
+            ),
+            dashboardMonthIncome = 2100.00,
+            dashboardMonthSpending = 1990.11,
+            dashboardMonthSummaryMonth = "2026-12"
+        )
+
+        val savedDecWidgetSnapshot = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = savedDecAppSnapshot,
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-31T23:50:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 31),
+            currentMonth = dec2026
+        )
+        assertEquals("2026-12", savedDecWidgetSnapshot.monthSummaryMonth)
+
+        // 1) Current month (Dec 2026): totals still show on both widget and Home screen
+        val decWidgetView = WidgetPresentationMapper.buildOverview(
+            snapshot = savedDecWidgetSnapshot,
+            hideAmounts = false,
+            currentMonth = dec2026
+        )
+        assertEquals("+$2,100.00", decWidgetView.monthInText)
+        assertEquals("-$1,990.11", decWidgetView.monthOutText)
+
+        val decHomeView = com.example.ui.screens.resolveHomeMonthlyCashFlow(
+            isSignedIn = true,
+            selectedMonth = dec2026,
+            currentTorontoMonth = dec2026,
+            snapshot = savedDecAppSnapshot,
+            localMonthIncome = 9999.00,
+            localMonthExpenses = 8888.00
+        )
+        assertEquals(2100.00, decHomeView.income!!, 0.001)
+        assertEquals(1990.11, decHomeView.expenses!!, 0.001)
+        assertEquals(109.89, decHomeView.net!!, 0.001)
+
+        // 2) Jan 1 while server is unreachable (cached Dec snapshot still on disk) -> widget & Home show dash
+        val janCachedWidgetView = WidgetPresentationMapper.buildOverview(
+            snapshot = savedDecWidgetSnapshot,
+            hideAmounts = false,
+            currentMonth = jan2027
+        )
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, janCachedWidgetView.monthInText)
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, janCachedWidgetView.monthOutText)
+        // Other widget values (Safe to Spend, Net balance, Checking) stay unchanged
+        assertEquals("$1,842.50", janCachedWidgetView.safeToSpendText)
+        assertEquals("-$215.60", janCachedWidgetView.netBalanceText)
+        assertEquals("$3,410.25", janCachedWidgetView.checkingText)
+
+        // Hide amounts on Jan 1 still masks In and Out
+        val janHiddenWidgetView = WidgetPresentationMapper.buildOverview(
+            snapshot = savedDecWidgetSnapshot,
+            hideAmounts = true,
+            currentMonth = jan2027
+        )
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, janHiddenWidgetView.monthInText)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, janHiddenWidgetView.monthOutText)
+
+        // Jan 1 refresh succeeds for ledger/balances but server summary is unavailable -> does NOT reuse Dec totals or sum Jan tx
+        val store = FakeWidgetStorage(initialSnapshot = savedDecWidgetSnapshot)
+        val janMissingSummaryRemote = savedDecAppSnapshot.copy(
+            dashboardMonthIncome = null,
+            dashboardMonthSpending = null,
+            dashboardMonthSummaryMonth = null
+        )
+        val janMissingCoordinator = WidgetRefreshCoordinator(
+            currentSessionToken = { "session-token-1" },
+            fetchRemoteSnapshot = { Result.success(janMissingSummaryRemote) },
+            fetchServerForecast = { Result.success(sampleServerForecast()) },
+            widgetStore = store,
+            onWidgetsUpdated = {},
+            onCancelScheduledWork = {},
+            todayProvider = { jan1 }
+        )
+        assertEquals(WidgetRefreshOutcome.UPDATED, janMissingCoordinator.refresh())
+        assertNull(store.snapshot.monthIncome)
+        assertNull(store.snapshot.monthExpenses)
+        assertNull(store.snapshot.monthSummaryMonth)
+        val janAfterMissingView = WidgetPresentationMapper.buildOverview(
+            snapshot = store.snapshot,
+            hideAmounts = false,
+            currentMonth = jan2027
+        )
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, janAfterMissingView.monthInText)
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, janAfterMissingView.monthOutText)
+
+        // Home screen on Jan 1 with December's saved totals -> shows dash for Income, Expenses, and Net (never sums Jan tx)
+        val janHomeView = com.example.ui.screens.resolveHomeMonthlyCashFlow(
+            isSignedIn = true,
+            selectedMonth = jan2027,
+            currentTorontoMonth = jan2027,
+            snapshot = savedDecAppSnapshot,
+            localMonthIncome = 500.00,
+            localMonthExpenses = 18.50
+        )
+        assertNull(janHomeView.income)
+        assertNull(janHomeView.expenses)
+        assertNull(janHomeView.net)
+
+        // Past-month Home screen (viewing Dec 2026 while today is Jan 2027) remains unchanged
+        val pastMonthHomeView = com.example.ui.screens.resolveHomeMonthlyCashFlow(
+            isSignedIn = true,
+            selectedMonth = dec2026,
+            currentTorontoMonth = jan2027,
+            snapshot = savedDecAppSnapshot,
+            localMonthIncome = 4200.00,
+            localMonthExpenses = 680.49
+        )
+        assertEquals(4200.00, pastMonthHomeView.income!!, 0.001)
+        assertEquals(680.49, pastMonthHomeView.expenses!!, 0.001)
+        assertEquals(3519.51, pastMonthHomeView.net!!, 0.001)
+
+        // 3) Old saved data without a month tag -> counts as not matching and shows dash on both widget and Home
+        val legacyWidgetNoMonth = savedDecWidgetSnapshot.copy(monthSummaryMonth = null)
+        val legacyWidgetView = WidgetPresentationMapper.buildOverview(
+            snapshot = legacyWidgetNoMonth,
+            hideAmounts = false,
+            currentMonth = dec2026
+        )
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, legacyWidgetView.monthInText)
+        assertEquals(WidgetPresentationMapper.MISSING_VALUE, legacyWidgetView.monthOutText)
+
+        val legacyMapped = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = savedDecAppSnapshot.copy(dashboardMonthSummaryMonth = null),
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20),
+            currentMonth = dec2026,
+            previousSnapshot = legacyWidgetNoMonth
+        )
+        assertNull(legacyMapped.monthIncome)
+        assertNull(legacyMapped.monthExpenses)
+        assertNull(legacyMapped.monthSummaryMonth)
+
+        val legacyHomeView = com.example.ui.screens.resolveHomeMonthlyCashFlow(
+            isSignedIn = true,
+            selectedMonth = dec2026,
+            currentTorontoMonth = dec2026,
+            snapshot = savedDecAppSnapshot.copy(dashboardMonthSummaryMonth = null),
+            localMonthIncome = 4200.00,
+            localMonthExpenses = 680.49
+        )
+        assertNull(legacyHomeView.income)
+        assertNull(legacyHomeView.expenses)
+        assertNull(legacyHomeView.net)
+
+        // 4) Successful refresh in Jan 2027 -> shows the new January totals on widget and Home screen
+        val janFreshAppSnapshot = savedDecAppSnapshot.copy(
+            dashboardMonthIncome = 1750.00,
+            dashboardMonthSpending = 310.25,
+            dashboardMonthSummaryMonth = "2027-01"
+        )
+        val janFreshCoordinator = WidgetRefreshCoordinator(
+            currentSessionToken = { "session-token-1" },
+            fetchRemoteSnapshot = { Result.success(janFreshAppSnapshot) },
+            fetchServerForecast = { Result.success(sampleServerForecast()) },
+            widgetStore = store,
+            onWidgetsUpdated = {},
+            onCancelScheduledWork = {},
+            todayProvider = { jan1 }
+        )
+        assertEquals(WidgetRefreshOutcome.UPDATED, janFreshCoordinator.refresh())
+        assertEquals(1750.00, store.snapshot.monthIncome!!, 0.001)
+        assertEquals(310.25, store.snapshot.monthExpenses!!, 0.001)
+        assertEquals("2027-01", store.snapshot.monthSummaryMonth)
+
+        val janFreshWidgetView = WidgetPresentationMapper.buildOverview(
+            snapshot = store.snapshot,
+            hideAmounts = false,
+            currentMonth = jan2027
+        )
+        assertEquals("+$1,750.00", janFreshWidgetView.monthInText)
+        assertEquals("-$310.25", janFreshWidgetView.monthOutText)
+
+        val janFreshHomeView = com.example.ui.screens.resolveHomeMonthlyCashFlow(
+            isSignedIn = true,
+            selectedMonth = jan2027,
+            currentTorontoMonth = jan2027,
+            snapshot = janFreshAppSnapshot,
+            localMonthIncome = 500.00,
+            localMonthExpenses = 18.50
+        )
+        assertEquals(1750.00, janFreshHomeView.income!!, 0.001)
+        assertEquals(310.25, janFreshHomeView.expenses!!, 0.001)
+        assertEquals(1439.75, janFreshHomeView.net!!, 0.001)
     }
 }

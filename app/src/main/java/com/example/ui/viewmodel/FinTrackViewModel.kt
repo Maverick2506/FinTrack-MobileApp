@@ -158,6 +158,8 @@ data class FinTrackUiState(
     val totalCardBalances: Double = 0.0,
     val netWorth: Double = 0.0,
     val dashboardNetBalance: Double? = null,
+    val dashboardMonthIncome: Double? = null,
+    val dashboardMonthSpending: Double? = null,
     val forecast: CashForecast = ForecastEngine.compute(FinTrackSettings(), emptyList()),
     val budgetAlerts: List<BudgetAlert> = emptyList(),
     val visibleBudgetAlerts: List<BudgetAlert> = emptyList(),
@@ -503,11 +505,13 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     ) {
         if (!isConnected()) return
         val snap = repository.snapshot.value
+        val previousWidgetSnapshot = widgetSnapshotStore.readSnapshot()
         val widgetSnapshot = WidgetSnapshotMapper.fromSnapshot(
             snapshot = snap,
             serverForecast = _serverParityState.value.serverForecast,
             updatedAtEpochMillis = updatedAtMillis,
-            checkingAvailable = snap.hasDashboardChecking
+            checkingAvailable = snap.hasDashboardChecking,
+            previousSnapshot = previousWidgetSnapshot
         )
         widgetSnapshotStore.saveSnapshot(widgetSnapshot)
         WidgetUpdater.updateAllWidgets(getApplication())
@@ -1251,6 +1255,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val visiblePendingQueue = if (isSignedIn) pendingQueue else emptyList()
         val pendingTxIds = visiblePendingQueue.mapNotNull { it.localTransactionId }.toSet()
 
+        val currentTorontoMonthKey = FormatUtils.torontoYearMonth().toString()
+        val summaryMatchesCurrentMonth =
+            isSignedIn &&
+                snapshot.dashboardMonthSummaryMonth != null &&
+                snapshot.dashboardMonthSummaryMonth == currentTorontoMonthKey
+
         return FinTrackUiState(
             selectedMonth = month,
             snapshot = snapshot,
@@ -1288,6 +1298,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             totalCardBalances = totalCards,
             netWorth = netWorth,
             dashboardNetBalance = if (isSignedIn) snapshot.dashboardNetBalance else null,
+            dashboardMonthIncome = if (summaryMatchesCurrentMonth) snapshot.dashboardMonthIncome else null,
+            dashboardMonthSpending = if (summaryMatchesCurrentMonth) snapshot.dashboardMonthSpending else null,
             forecast = forecast,
             budgetAlerts = budgetAlerts,
             visibleBudgetAlerts = visibleAlerts,

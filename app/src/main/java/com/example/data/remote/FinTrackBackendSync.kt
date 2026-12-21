@@ -32,6 +32,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.IOException
 import java.time.Instant
+import java.time.YearMonth
 import java.util.UUID
 
 data class AdvisorMessage(
@@ -137,12 +138,15 @@ class FinTrackBackendSync internal constructor(
         }
     }
 
-    suspend fun fetchFullSnapshot(currentSnapshot: FinTrackSnapshot): Result<FinTrackSnapshot> =
+    suspend fun fetchFullSnapshot(
+        currentSnapshot: FinTrackSnapshot,
+        currentMonth: YearMonth = FormatUtils.torontoYearMonth()
+    ): Result<FinTrackSnapshot> =
         withContext(ioDispatcher) {
             runSuspendCatching {
                 val existingSettings = currentSnapshot.settings
                 val api = apiProvider()
-                val currentMonth = FormatUtils.torontoYearMonth()
+                val requestedMonthKey = currentMonth.toString()
                 coroutineScope {
                     val dashboardDef = async {
                         api.getDashboard(
@@ -200,6 +204,26 @@ class FinTrackBackendSync internal constructor(
                     val dashboardNetBalance = FinTrackParityParsers.computeDashboardNetBalance(
                         dashboard.monthlySummary
                     )
+                    val savedMatchesRequestedMonth =
+                        currentSnapshot.dashboardMonthSummaryMonth != null &&
+                            currentSnapshot.dashboardMonthSummaryMonth == requestedMonthKey
+                    val parsedMonthIncome = FinTrackParityParsers.parseDashboardMonthIncome(
+                        dashboard.monthlySummary
+                    )
+                    val parsedMonthSpending = FinTrackParityParsers.parseDashboardMonthSpending(
+                        dashboard.monthlySummary
+                    )
+                    val dashboardMonthIncome = parsedMonthIncome
+                        ?: if (savedMatchesRequestedMonth) currentSnapshot.dashboardMonthIncome else null
+                    val dashboardMonthSpending = parsedMonthSpending
+                        ?: if (savedMatchesRequestedMonth) currentSnapshot.dashboardMonthSpending else null
+                    val dashboardMonthSummaryMonth = if (
+                        dashboardMonthIncome != null || dashboardMonthSpending != null
+                    ) {
+                        requestedMonthKey
+                    } else {
+                        null
+                    }
 
                     FinTrackSnapshot(
                         transactions = activeTx + trashedTx,
@@ -231,6 +255,9 @@ class FinTrackBackendSync internal constructor(
                             appTheme = existingSettings.appTheme
                         ),
                         dashboardNetBalance = dashboardNetBalance,
+                        dashboardMonthIncome = dashboardMonthIncome,
+                        dashboardMonthSpending = dashboardMonthSpending,
+                        dashboardMonthSummaryMonth = dashboardMonthSummaryMonth,
                         hasDashboardChecking = hasChecking
                     )
                 }

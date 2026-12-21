@@ -1600,5 +1600,134 @@ class FinTrackBackendSyncTest {
         val missingSnapshot = newSync(missingApi).fetchFullSnapshot(snapshot).getOrThrow()
         assertNull(missingSnapshot.dashboardNetBalance)
     }
+
+    @Test
+    fun fetchFullSnapshot_populatesAndPreservesServerMonthlyIncomeAndSpending() = runTest {
+        val apiWithSummary = object : StubApiService() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
+                DashboardResponseDto(
+                    monthlySummary = MonthlySummaryDto(
+                        totalIncome = 2100.00,
+                        totalSpending = 1990.11,
+                        previousMonthNetFlow = 300.00,
+                        netFlow = 109.89
+                    ),
+                    checkingAccount = CheckingAccountDto(currentBalance = 2500.00)
+                )
+
+            override suspend fun getLedger(
+                from: String?,
+                to: String?,
+                search: String?,
+                needsReview: Boolean?
+            ): LedgerResponseDto = LedgerResponseDto(
+                rows = listOf(
+                    LedgerRowDto(
+                        id = "paid-exp",
+                        name = "Rent & Food",
+                        amount = 1990.11,
+                        date = "2026-12-10",
+                        type = "expense",
+                        isPaid = true
+                    ),
+                    LedgerRowDto(
+                        id = "future-bill",
+                        name = "Gym",
+                        amount = 204.64,
+                        date = "2026-12-27",
+                        type = "expense",
+                        isPaid = false
+                    ),
+                    LedgerRowDto(
+                        id = "paid-inc",
+                        name = "Paycheque 1",
+                        amount = 2100.00,
+                        date = "2026-12-10",
+                        type = "income",
+                        isPaid = true
+                    ),
+                    LedgerRowDto(
+                        id = "future-inc",
+                        name = "Paycheque 2",
+                        amount = 2100.00,
+                        date = "2026-12-26",
+                        type = "income",
+                        isPaid = false
+                    )
+                )
+            )
+        }
+
+        val dec2026 = java.time.YearMonth.of(2026, 12)
+        val jan2027 = java.time.YearMonth.of(2027, 1)
+
+        // 1) First sync in Dec 2026 with server summary -> takes exact server totals and records "2026-12"
+        val firstSnapshot = newSync(apiWithSummary)
+            .fetchFullSnapshot(FinTrackSnapshot(), currentMonth = dec2026)
+            .getOrThrow()
+        assertEquals(2100.00, firstSnapshot.dashboardMonthIncome!!, 0.0001)
+        assertEquals(1990.11, firstSnapshot.dashboardMonthSpending!!, 0.0001)
+        assertEquals("2026-12", firstSnapshot.dashboardMonthSummaryMonth)
+
+        // 2) Subsequent sync in SAME month (Dec 2026) where monthlySummary is missing -> keeps saved Dec totals
+        val apiMissingSummary = object : StubApiService() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
+                DashboardResponseDto(
+                    monthlySummary = null,
+                    checkingAccount = CheckingAccountDto(currentBalance = 2500.00)
+                )
+        }
+        val preservedSameMonth = newSync(apiMissingSummary)
+            .fetchFullSnapshot(firstSnapshot, currentMonth = dec2026)
+            .getOrThrow()
+        assertEquals(2100.00, preservedSameMonth.dashboardMonthIncome!!, 0.0001)
+        assertEquals(1990.11, preservedSameMonth.dashboardMonthSpending!!, 0.0001)
+        assertEquals("2026-12", preservedSameMonth.dashboardMonthSummaryMonth)
+
+        // 3) New month (Jan 2027) with missing summary -> clears Dec totals instead of reusing them
+        val rolledOverMissing = newSync(apiMissingSummary)
+            .fetchFullSnapshot(firstSnapshot, currentMonth = jan2027)
+            .getOrThrow()
+        assertNull(rolledOverMissing.dashboardMonthIncome)
+        assertNull(rolledOverMissing.dashboardMonthSpending)
+        assertNull(rolledOverMissing.dashboardMonthSummaryMonth)
+
+        // 4) Old saved data without a month tag -> treated as not matching, does NOT carry over
+        val legacyNoMonth = firstSnapshot.copy(dashboardMonthSummaryMonth = null)
+        val legacyAfterMissing = newSync(apiMissingSummary)
+            .fetchFullSnapshot(legacyNoMonth, currentMonth = dec2026)
+            .getOrThrow()
+        assertNull(legacyAfterMissing.dashboardMonthIncome)
+        assertNull(legacyAfterMissing.dashboardMonthSpending)
+        assertNull(legacyAfterMissing.dashboardMonthSummaryMonth)
+
+        // 5) Successful refresh in Jan 2027 -> records "2027-01" and new Jan totals
+        val apiJanSummary = object : StubApiService() {
+            override suspend fun getDashboard(year: Int?, month: Int?): DashboardResponseDto =
+                DashboardResponseDto(
+                    monthlySummary = MonthlySummaryDto(
+                        totalIncome = 1800.00,
+                        totalSpending = 415.25,
+                        previousMonthNetFlow = 109.89,
+                        netFlow = 1384.75
+                    ),
+                    checkingAccount = CheckingAccountDto(currentBalance = 3900.00)
+                )
+        }
+        val janSnapshot = newSync(apiJanSummary)
+            .fetchFullSnapshot(firstSnapshot, currentMonth = jan2027)
+            .getOrThrow()
+        assertEquals(1800.00, janSnapshot.dashboardMonthIncome!!, 0.0001)
+        assertEquals(415.25, janSnapshot.dashboardMonthSpending!!, 0.0001)
+        assertEquals("2027-01", janSnapshot.dashboardMonthSummaryMonth)
+
+        // 6) First-ever sync where monthlySummary is missing -> stays null, never sums ledger rows
+        val neverLoadedSnapshot = newSync(apiMissingSummary)
+            .fetchFullSnapshot(FinTrackSnapshot(), currentMonth = dec2026)
+            .getOrThrow()
+        assertNull(neverLoadedSnapshot.dashboardMonthIncome)
+        assertNull(neverLoadedSnapshot.dashboardMonthSpending)
+        assertNull(neverLoadedSnapshot.dashboardMonthSummaryMonth)
+    }
 }
 
