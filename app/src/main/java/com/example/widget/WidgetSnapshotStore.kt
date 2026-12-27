@@ -82,12 +82,15 @@ class AndroidKeystoreWidgetCrypto(
 interface WidgetSnapshotStorage {
     val snapshotFlow: StateFlow<WidgetSnapshot>
     val hideAmountsFlow: StateFlow<Boolean>
+    val overviewPreferencesFlow: StateFlow<WidgetOverviewPreferences>
     fun readSnapshot(): WidgetSnapshot
     fun saveSnapshot(snapshot: WidgetSnapshot): Boolean
     fun clearSnapshot()
     fun isHideAmountsEnabled(): Boolean
     fun setHideAmountsEnabled(enabled: Boolean)
     fun toggleHideAmounts(): Boolean
+    fun readOverviewPreferences(): WidgetOverviewPreferences
+    fun saveOverviewPreferences(preferences: WidgetOverviewPreferences): Boolean
 }
 
 class WidgetSnapshotStore internal constructor(
@@ -108,6 +111,9 @@ class WidgetSnapshotStore internal constructor(
     private val _hideAmounts = MutableStateFlow(prefs.getBoolean(KEY_HIDE_AMOUNTS, false))
     override val hideAmountsFlow: StateFlow<Boolean> = _hideAmounts.asStateFlow()
 
+    private val _overviewPreferences = MutableStateFlow(readOverviewPrefsFromPrefsLocked())
+    override val overviewPreferencesFlow: StateFlow<WidgetOverviewPreferences> = _overviewPreferences.asStateFlow()
+
     /** Alias used by [com.example.ui.viewmodel.FinTrackViewModel] for Settings binding. */
     val hideAmounts: StateFlow<Boolean>
         get() = hideAmountsFlow
@@ -119,8 +125,15 @@ class WidgetSnapshotStore internal constructor(
             .getOrDefault(WidgetSnapshot())
     }
 
+    private fun readOverviewPrefsFromPrefsLocked(): WidgetOverviewPreferences {
+        val raw = prefs.getString(KEY_OVERVIEW_PREFS, null) ?: return WidgetOverviewPreferences()
+        val decoded = runCatching { json.decodeFromString<WidgetOverviewPreferences>(raw) }
+            .getOrDefault(WidgetOverviewPreferences())
+        return decoded.normalized()
+    }
+
     /**
-     * Re-reads persisted preferences into both live [StateFlow]s.
+     * Re-reads persisted preferences into all live [StateFlow]s.
      * Useful when a new Glance session starts to guarantee parity with disk.
      */
     fun reloadFromDisk() = synchronized(lock) {
@@ -131,6 +144,10 @@ class WidgetSnapshotStore internal constructor(
         val latestHide = prefs.getBoolean(KEY_HIDE_AMOUNTS, false)
         if (_hideAmounts.value != latestHide) {
             _hideAmounts.value = latestHide
+        }
+        val latestOverviewPrefs = readOverviewPrefsFromPrefsLocked()
+        if (_overviewPreferences.value != latestOverviewPrefs) {
+            _overviewPreferences.value = latestOverviewPrefs
         }
     }
 
@@ -177,10 +194,29 @@ class WidgetSnapshotStore internal constructor(
         next
     }
 
+    override fun readOverviewPreferences(): WidgetOverviewPreferences = synchronized(lock) {
+        val current = readOverviewPrefsFromPrefsLocked()
+        if (_overviewPreferences.value != current) {
+            _overviewPreferences.value = current
+        }
+        current
+    }
+
+    override fun saveOverviewPreferences(preferences: WidgetOverviewPreferences): Boolean = synchronized(lock) {
+        val normalized = preferences.normalized()
+        val encoded = runCatching { json.encodeToString(normalized) }.getOrNull() ?: return false
+        val committed = prefs.edit().putString(KEY_OVERVIEW_PREFS, encoded).commit()
+        if (committed) {
+            _overviewPreferences.value = normalized
+        }
+        committed
+    }
+
     companion object {
         const val PREFS_NAME = "fintrack_widget_snapshot_v1"
         private const val KEY_ENC_SNAPSHOT = "widget_enc_snapshot_v1"
         private const val KEY_HIDE_AMOUNTS = "widget_hide_amounts"
+        private const val KEY_OVERVIEW_PREFS = "widget_overview_prefs_v1"
 
         @Volatile
         private var instance: WidgetSnapshotStore? = null

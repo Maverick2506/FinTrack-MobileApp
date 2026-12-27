@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.model.FinTrackSnapshot
+import com.example.data.remote.SecureAuthStore
 import com.example.domain.BillReminderEngine
+import com.example.domain.MorningSummarySchedule
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -37,10 +39,17 @@ class BillReminderWorker(
             creditCards = snapshot.creditCards,
             leadDays = snapshot.settings.billReminderLeadDays
         )
+        val morningSummaryEnabled = MorningSummaryStore.getInstance(applicationContext).isEnabled()
+        val isSignedIn = !SecureAuthStore(applicationContext).getToken().isNullOrBlank()
+        val remindersToNotify = MorningSummarySchedule.filterBillReminderNotifications(
+            reminders = reminders,
+            morningSummaryEnabled = morningSummaryEnabled,
+            isSignedIn = isSignedIn
+        )
 
         val helper = BillReminderNotificationHelper(applicationContext)
         helper.notifyUpcomingReminders(
-            reminders = reminders,
+            reminders = remindersToNotify,
             enabled = snapshot.settings.billRemindersEnabled
         )
         return Result.success()

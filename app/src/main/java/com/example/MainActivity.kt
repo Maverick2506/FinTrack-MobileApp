@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
+import com.example.notifications.MorningSummaryNotificationHelper
 import com.example.notifications.PaymentPromptNotificationHelper
 import com.example.ui.FinTrackApp
 import com.example.ui.theme.FinTrackTheme
@@ -20,6 +21,7 @@ class MainActivity : FragmentActivity() {
     private var pendingRecordPromptId by mutableStateOf<String?>(null)
     private var pendingSharedPaymentText by mutableStateOf<String?>(null)
     private var pendingWidgetDestination by mutableStateOf<String?>(null)
+    private var pendingOpenMorningSummary by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,7 +38,9 @@ class MainActivity : FragmentActivity() {
                     launchSharedPaymentText = pendingSharedPaymentText,
                     onConsumedSharedPaymentText = { pendingSharedPaymentText = null },
                     launchWidgetDestination = pendingWidgetDestination,
-                    onConsumedWidgetDestination = { pendingWidgetDestination = null }
+                    onConsumedWidgetDestination = { pendingWidgetDestination = null },
+                    launchOpenMorningSummary = pendingOpenMorningSummary,
+                    onConsumedOpenMorningSummary = { pendingOpenMorningSummary = false }
                 )
             }
         }
@@ -50,6 +54,11 @@ class MainActivity : FragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(MorningSummaryNotificationHelper.EXTRA_OPEN_MORNING_SUMMARY, false)) {
+            pendingOpenMorningSummary = true
+            intent.removeExtra(MorningSummaryNotificationHelper.EXTRA_OPEN_MORNING_SUMMARY)
+            return
+        }
         val widgetDest = intent.getStringExtra(WidgetIntents.EXTRA_WIDGET_DESTINATION)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }

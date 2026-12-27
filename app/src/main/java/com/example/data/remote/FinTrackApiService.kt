@@ -232,6 +232,9 @@ interface FinTrackApiService {
         @Body request: JsonObject = JsonObject(emptyMap())
     ): JsonElement
 
+    @GET("alerts/morning")
+    suspend fun getMorningSummary(): Response<MorningSummaryDto>
+
     // --- Net Worth History & Month-End Reports ---
 
     @GET("net-worth-history")

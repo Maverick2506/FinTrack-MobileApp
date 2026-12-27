@@ -254,6 +254,7 @@ class FinTrackBackendSyncTest {
             dismissedSuggestionIds.add(id)
             return JsonObject(emptyMap())
         }
+        override suspend fun getMorningSummary(): Response<MorningSummaryDto> = Response.success<MorningSummaryDto>(204, null)
         override suspend fun getNetWorthHistory(months: Int): JsonElement = buildJsonArray {
             add(
                 buildJsonObject {

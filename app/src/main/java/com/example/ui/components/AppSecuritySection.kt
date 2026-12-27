@@ -33,7 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.AppLockAvailability
+import com.example.domain.SettingsStatus
+import com.example.domain.SettingsStatusSummary
 import com.example.security.BiometricAvailability
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.AmberSurface
@@ -43,12 +48,17 @@ import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.Zinc100
 import com.example.ui.theme.Zinc300
 import com.example.ui.theme.Zinc400
-import com.example.ui.theme.Zinc500
 import com.example.ui.theme.Zinc800
 import com.example.ui.theme.Zinc850
-import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
 import com.example.ui.viewmodel.BiometricLockState
+
+internal fun BiometricAvailability.toAppLockAvailability(): AppLockAvailability = when (this) {
+    BiometricAvailability.READY -> AppLockAvailability.READY
+    BiometricAvailability.NONE_ENROLLED -> AppLockAvailability.NONE_ENROLLED
+    BiometricAvailability.UNAVAILABLE -> AppLockAvailability.UNAVAILABLE
+    BiometricAvailability.NO_HARDWARE -> AppLockAvailability.NO_HARDWARE
+}
 
 /**
  * App Security panel rendered inside the More bottom sheet for configuring startup biometric unlock,
@@ -61,29 +71,25 @@ fun AppSecuritySection(
     onToggleBiometricLock: (Boolean) -> Unit,
     onSelectRelockTimeout: (Int) -> Unit,
     onLockNow: () -> Unit,
-    onOpenDeviceSecuritySettings: () -> Unit
+    onOpenDeviceSecuritySettings: () -> Unit,
+    expanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {},
+    status: SettingsStatusSummary = SettingsStatus.appLock(
+        enabled = lockState.isEnabled,
+        availability = lockState.availability.toAppLockAvailability(),
+        relockTimeoutSeconds = lockState.relockTimeoutSeconds
+    )
 ) {
     val isReady = lockState.availability == BiometricAvailability.READY
     val isNoneEnrolled = lockState.availability == BiometricAvailability.NONE_ENROLLED
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = "APP SECURITY",
-            style = MaterialTheme.typography.labelSmall,
-            color = Zinc500,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Zinc900,
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+    SettingsGroup(
+        title = stringResource(R.string.settings_app_lock_title),
+        status = status.text,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded
+    ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -240,7 +246,5 @@ fun AppSecuritySection(
                         color = Zinc300.copy(alpha = 0.7f)
                     )
                 }
-            }
-        }
     }
 }

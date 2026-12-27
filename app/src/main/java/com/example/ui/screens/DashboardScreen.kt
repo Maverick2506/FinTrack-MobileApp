@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,12 +14,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,9 +69,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.outlined.Repeat
 import com.example.R
 import com.example.data.model.Transaction
@@ -73,6 +81,10 @@ import com.example.data.remote.SubscriptionSuggestion
 import com.example.domain.CashFlowCalendarEngine
 import com.example.domain.ForecastDayPoint
 import com.example.domain.FormatUtils
+import com.example.domain.OverviewMonth
+import com.example.domain.OverviewMonthMetrics
+import com.example.domain.OverviewMonthRelation
+import com.example.domain.UpcomingWindow
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
 import com.example.ui.components.AnimatedMonthLabel
@@ -142,7 +154,18 @@ fun DashboardScreen(
     var discardConfirmItem by remember { mutableStateOf<com.example.data.PendingSyncItem?>(null) }
 
     val forecast = uiState.forecast
-    val isCurrentMonth = uiState.selectedMonth == FormatUtils.torontoYearMonth()
+    val isCurrentMonth = OverviewMonth.isCurrentMonth(
+        selectedMonth = uiState.selectedMonth,
+        currentMonth = uiState.currentTorontoMonth
+    )
+    val otherMonthMetrics = if (!isCurrentMonth) {
+        uiState.otherMonthMetrics ?: OverviewMonth.computeLocalMetrics(
+            transactions = uiState.activeTransactions,
+            selectedMonth = uiState.selectedMonth
+        )
+    } else {
+        null
+    }
     val hasAnyData = uiState.activeTransactions.isNotEmpty() ||
         uiState.snapshot.creditCards.isNotEmpty() ||
         uiState.snapshot.debts.isNotEmpty() ||
@@ -170,67 +193,15 @@ fun DashboardScreen(
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Quiet Month Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { viewModel.prevMonth() },
-                            modifier = Modifier.testTag("prev_month_button")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                                contentDescription = "Previous month",
-                                tint = Zinc400
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable(enabled = !isCurrentMonth) { viewModel.resetToCurrentMonth() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            AnimatedMonthLabel(
-                                yearMonth = uiState.selectedMonth,
-                                labelProvider = { FormatUtils.formatYearMonthFull(it) },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Zinc100
-                            )
-                            if (!isCurrentMonth) {
-                                Text(
-                                    text = "Today",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Emerald400
-                                )
-                            }
-                        }
-                        IconButton(
-                            onClick = { viewModel.nextMonth() },
-                            modifier = Modifier.testTag("next_month_button")
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = "Next month",
-                                tint = Zinc400
-                            )
-                        }
-                    }
-
-                    TextButton(
-                        onClick = { showExpectedPay = true },
-                        modifier = Modifier.testTag("edit_expected_pay_button")
-                    ) {
-                        Text(
-                            text = if (uiState.snapshot.settings.expectedPayAmount != null) "Edit pay" else "Set pay",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Zinc400
-                        )
-                    }
-                }
+                OverviewMonthBar(
+                    selectedMonth = uiState.selectedMonth,
+                    isCurrentMonth = isCurrentMonth,
+                    hasExpectedPay = uiState.snapshot.settings.expectedPayAmount != null,
+                    onPrevMonth = { viewModel.prevMonth() },
+                    onNextMonth = { viewModel.nextMonth() },
+                    onResetToCurrentMonth = { viewModel.resetToCurrentMonth() },
+                    onEditExpectedPay = { showExpectedPay = true }
+                )
 
                 // Sync & Alert Banners (only visible when active)
                 AnimatedVisibility(
@@ -344,11 +315,11 @@ fun DashboardScreen(
                 }
 
                 AnimatedVisibility(
-                    visible = uiState.visiblePaymentReminders.isNotEmpty(),
+                    visible = isCurrentMonth && uiState.visiblePaymentReminders.isNotEmpty(),
                     enter = fadeIn(tween(220)) + expandVertically(),
                     exit = fadeOut(tween(180)) + shrinkVertically()
                 ) {
-                    if (uiState.visiblePaymentReminders.isNotEmpty()) {
+                    if (isCurrentMonth && uiState.visiblePaymentReminders.isNotEmpty()) {
                         Box(modifier = Modifier.padding(top = 10.dp)) {
                             UpcomingRemindersBanner(
                                 reminders = uiState.visiblePaymentReminders,
@@ -383,86 +354,17 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Wealthsimple-style Borderless Hero Balance
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Safe to spend",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Zinc400
-                    )
-                    if (forecast.isLow) {
-                        Text(
-                            text = "Below buffer",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Rose400,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(RoseSurface)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    } else {
-                        Text(
-                            text = forecast.nextPayday?.let { "until ${FormatUtils.formatShortDate(it)}" }
-                                ?: "next 60 days",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Emerald400,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(EmeraldSurface)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-
-                AnimatedCurrencyText(
-                    amount = forecast.safeToSpend,
-                    color = if (forecast.isLow) Rose400 else Zinc100,
-                    style = MaterialTheme.typography.displaySmall
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                val payCaption = buildString {
-                    append("Low ${FormatUtils.formatCurrency(forecast.lowestBalance, showCents = false)} on ${FormatUtils.formatShortDate(forecast.lowestDate)}")
-                    val displayPayAmt = forecast.planningAmount ?: uiState.snapshot.settings.expectedPayAmount
-                    if (forecast.nextPayday != null) {
-                        if (displayPayAmt != null && displayPayAmt > 0.0) {
-                            append("  ·  Pay ${FormatUtils.formatCurrency(displayPayAmt, showCents = false)}")
-                        } else {
-                            append("  ·  Payday ${FormatUtils.formatShortDate(forecast.nextPayday)}")
-                        }
-                    }
-                }
-                Text(
-                    text = payCaption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Zinc500,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (forecast.isLocalFallbackWhileSignedIn) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Estimated on this phone",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Amber400,
-                        modifier = Modifier.testTag("forecast_local_fallback_note")
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                DashboardNetBalanceSummary(
-                    netBalance = uiState.dashboardNetBalance,
-                    isLoading = connectionState.authMode == AuthMode.CONNECTED &&
+                // Wealthsimple-style Borderless Hero Balance + Net Balance
+                OverviewHeroAndNetBalance(
+                    selectedMonth = uiState.selectedMonth,
+                    currentTorontoMonth = uiState.currentTorontoMonth,
+                    forecast = forecast,
+                    expectedPayAmount = uiState.snapshot.settings.expectedPayAmount,
+                    currentMonthNetBalance = uiState.dashboardNetBalance,
+                    isCurrentMonthNetBalanceLoading = connectionState.authMode == AuthMode.CONNECTED &&
                         connectionState.isSyncing &&
-                        uiState.dashboardNetBalance == null
+                        uiState.dashboardNetBalance == null,
+                    otherMonthMetrics = otherMonthMetrics
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -603,88 +505,90 @@ fun DashboardScreen(
             }
         }
 
-        // Clean Monthly Cash Flow Strip
-        item {
-            StaggeredEntryContainer(index = 1) {
-                val cashFlowDisplay = resolveHomeMonthlyCashFlow(
-                    isSignedIn = connectionState.authMode == AuthMode.CONNECTED,
-                    selectedMonth = uiState.selectedMonth,
-                    currentTorontoMonth = FormatUtils.torontoYearMonth(),
-                    snapshot = uiState.snapshot,
-                    localMonthIncome = uiState.monthIncome,
-                    localMonthExpenses = uiState.monthExpenses
-                )
-                val displayIncome = cashFlowDisplay.income
-                val displayExpenses = cashFlowDisplay.expenses
-                val displayNet = cashFlowDisplay.net
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeader(title = "${FormatUtils.formatYearMonthShort(uiState.selectedMonth)} cash flow")
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Income", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                Spacer(Modifier.height(4.dp))
-                                if (displayIncome != null) {
-                                    AnimatedCurrencyText(
-                                        amount = kotlin.math.abs(displayIncome),
-                                        prefix = "+",
-                                        showCents = false,
-                                        color = Emerald400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_income_value")
-                                    )
-                                } else {
-                                    MoneyText(
-                                        text = "—",
-                                        color = Zinc400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_income_value")
-                                    )
+        // Clean Monthly Cash Flow Strip (current month only; other months show In/Out in the hero)
+        if (isCurrentMonth) {
+            item {
+                StaggeredEntryContainer(index = 1) {
+                    val cashFlowDisplay = resolveHomeMonthlyCashFlow(
+                        isSignedIn = connectionState.authMode == AuthMode.CONNECTED,
+                        selectedMonth = uiState.selectedMonth,
+                        currentTorontoMonth = uiState.currentTorontoMonth,
+                        snapshot = uiState.snapshot,
+                        localMonthIncome = uiState.monthIncome,
+                        localMonthExpenses = uiState.monthExpenses
+                    )
+                    val displayIncome = cashFlowDisplay.income
+                    val displayExpenses = cashFlowDisplay.expenses
+                    val displayNet = cashFlowDisplay.net
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionHeader(title = "${FormatUtils.formatYearMonthShort(uiState.selectedMonth)} cash flow")
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Income", style = MaterialTheme.typography.bodySmall, color = Zinc500)
+                                    Spacer(Modifier.height(4.dp))
+                                    if (displayIncome != null) {
+                                        AnimatedCurrencyText(
+                                            amount = kotlin.math.abs(displayIncome),
+                                            prefix = "+",
+                                            showCents = false,
+                                            color = Emerald400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_income_value")
+                                        )
+                                    } else {
+                                        MoneyText(
+                                            text = "—",
+                                            color = Zinc400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_income_value")
+                                        )
+                                    }
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Expenses", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                Spacer(Modifier.height(4.dp))
-                                if (displayExpenses != null) {
-                                    AnimatedCurrencyText(
-                                        amount = kotlin.math.abs(displayExpenses),
-                                        prefix = "-",
-                                        showCents = false,
-                                        color = Rose400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
-                                    )
-                                } else {
-                                    MoneyText(
-                                        text = "—",
-                                        color = Zinc400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
-                                    )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Expenses", style = MaterialTheme.typography.bodySmall, color = Zinc500)
+                                    Spacer(Modifier.height(4.dp))
+                                    if (displayExpenses != null) {
+                                        AnimatedCurrencyText(
+                                            amount = kotlin.math.abs(displayExpenses),
+                                            prefix = "-",
+                                            showCents = false,
+                                            color = Rose400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
+                                        )
+                                    } else {
+                                        MoneyText(
+                                            text = "—",
+                                            color = Zinc400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
+                                        )
+                                    }
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                                Text("Net", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                Spacer(Modifier.height(4.dp))
-                                if (displayNet != null) {
-                                    AnimatedCurrencyText(
-                                        amount = displayNet,
-                                        signed = true,
-                                        showCents = false,
-                                        color = if (displayNet >= 0) Zinc100 else Rose400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_net_value")
-                                    )
-                                } else {
-                                    MoneyText(
-                                        text = "—",
-                                        color = Zinc400,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        modifier = Modifier.testTag("dashboard_cashflow_net_value")
-                                    )
+                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                    Text("Net", style = MaterialTheme.typography.bodySmall, color = Zinc500)
+                                    Spacer(Modifier.height(4.dp))
+                                    if (displayNet != null) {
+                                        AnimatedCurrencyText(
+                                            amount = displayNet,
+                                            signed = true,
+                                            showCents = false,
+                                            color = if (displayNet >= 0) Zinc100 else Rose400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_net_value")
+                                        )
+                                    } else {
+                                        MoneyText(
+                                            text = "—",
+                                            color = Zinc400,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.testTag("dashboard_cashflow_net_value")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -717,16 +621,27 @@ fun DashboardScreen(
                                 tint = Emerald400,
                                 modifier = Modifier.size(20.dp)
                             )
+                            val emptyBillsCopy = if (isCurrentMonth) {
+                                stringResource(R.string.overview_all_bills_paid_this_month)
+                            } else {
+                                stringResource(
+                                    R.string.overview_no_unpaid_bills_in_month,
+                                    OverviewMonth.monthDisplayName(uiState.selectedMonth)
+                                )
+                            }
                             Text(
-                                text = "All bills for this month are paid.",
+                                text = emptyBillsCopy,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Zinc400
+                                color = Zinc400,
+                                modifier = Modifier.testTag("overview_upcoming_bills_empty")
                             )
                         }
                     } else {
-                        val todayStr = FormatUtils.torontoTodayStr()
+                        val today = FormatUtils.torontoToday()
+                        val todayStr = today.toString()
                         uiState.upcomingBills.forEachIndexed { idx, bill ->
                             val isOverdue = bill.date < todayStr
+                            val dueDateLabel = UpcomingWindow.formatDueDate(bill.date, today)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -761,14 +676,30 @@ fun DashboardScreen(
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "${FormatUtils.formatShortDate(bill.date)} · ${bill.accountName}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Zinc500,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (bill.accountName.isNotBlank()) "$dueDateLabel · " else dueDateLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Zinc500,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        if (bill.accountName.isNotBlank()) {
+                                            Text(
+                                                text = bill.accountName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Zinc500,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
                                 }
+                                Spacer(Modifier.width(6.dp))
                                 MoneyText(
                                     text = FormatUtils.formatCurrency(bill.amount),
                                     color = Zinc100,
@@ -1517,11 +1448,304 @@ private fun SubscriptionSuggestionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun OverviewMonthBar(
+    selectedMonth: java.time.YearMonth,
+    isCurrentMonth: Boolean,
+    hasExpectedPay: Boolean,
+    onPrevMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onResetToCurrentMonth: () -> Unit,
+    onEditExpectedPay: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onPrevMonth,
+                modifier = Modifier.testTag("prev_month_button")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                    contentDescription = "Previous month",
+                    tint = Zinc400
+                )
+            }
+            FlowRow(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(enabled = !isCurrentMonth) { onResetToCurrentMonth() }
+                    .testTag("overview_today_button")
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimatedMonthLabel(
+                    yearMonth = selectedMonth,
+                    labelProvider = { FormatUtils.formatYearMonthFull(it) },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Zinc100
+                )
+                if (!isCurrentMonth) {
+                    Text(
+                        text = stringResource(R.string.overview_today_action),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Emerald400,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            IconButton(
+                onClick = onNextMonth,
+                modifier = Modifier.testTag("next_month_button")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = "Next month",
+                    tint = Zinc400
+                )
+            }
+        }
+
+        TextButton(
+            onClick = onEditExpectedPay,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("edit_expected_pay_button")
+        ) {
+            Text(
+                text = if (hasExpectedPay) "Edit pay" else "Set pay",
+                style = MaterialTheme.typography.labelLarge,
+                color = Zinc400,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun OverviewHeroAndNetBalance(
+    selectedMonth: java.time.YearMonth,
+    currentTorontoMonth: java.time.YearMonth,
+    forecast: com.example.domain.CashForecast,
+    expectedPayAmount: Double?,
+    currentMonthNetBalance: Double?,
+    isCurrentMonthNetBalanceLoading: Boolean,
+    otherMonthMetrics: OverviewMonthMetrics?,
+    modifier: Modifier = Modifier
+) {
+    val isCurrentMonth = OverviewMonth.isCurrentMonth(selectedMonth, currentTorontoMonth)
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (isCurrentMonth) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Safe to spend",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Zinc400
+                )
+                if (forecast.isLow) {
+                    Text(
+                        text = "Below buffer",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Rose400,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(RoseSurface)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                } else {
+                    Text(
+                        text = forecast.nextPayday?.let { "until ${FormatUtils.formatShortDate(it)}" }
+                            ?: "next 60 days",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Emerald400,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(EmeraldSurface)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            AnimatedCurrencyText(
+                amount = forecast.safeToSpend,
+                color = if (forecast.isLow) Rose400 else Zinc100,
+                style = MaterialTheme.typography.displaySmall
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            val payCaption = buildString {
+                append("Low ${FormatUtils.formatCurrency(forecast.lowestBalance, showCents = false)} on ${FormatUtils.formatShortDate(forecast.lowestDate)}")
+                val displayPayAmt = forecast.planningAmount ?: expectedPayAmount
+                if (forecast.nextPayday != null) {
+                    if (displayPayAmt != null && displayPayAmt > 0.0) {
+                        append("  ·  Pay ${FormatUtils.formatCurrency(displayPayAmt, showCents = false)}")
+                    } else {
+                        append("  ·  Payday ${FormatUtils.formatShortDate(forecast.nextPayday)}")
+                    }
+                }
+            }
+            Text(
+                text = payCaption,
+                style = MaterialTheme.typography.bodySmall,
+                color = Zinc500,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (forecast.isLocalFallbackWhileSignedIn) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Estimated on this phone",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Amber400,
+                    modifier = Modifier.testTag("forecast_local_fallback_note")
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            DashboardNetBalanceSummary(
+                netBalance = currentMonthNetBalance,
+                isLoading = isCurrentMonthNetBalanceLoading,
+                caption = stringResource(R.string.caption_net_balance_formula)
+            )
+        } else {
+            val metrics = otherMonthMetrics ?: OverviewMonthMetrics(
+                income = 0.0,
+                expenses = 0.0,
+                net = 0.0,
+                netBalance = 0.0,
+                isFromServer = false
+            )
+            val relation = OverviewMonth.relation(selectedMonth, currentTorontoMonth)
+            val pillText = when (relation) {
+                OverviewMonthRelation.PAST -> stringResource(R.string.overview_pill_past_month)
+                OverviewMonthRelation.FUTURE -> stringResource(R.string.overview_pill_planned)
+                OverviewMonthRelation.CURRENT -> null
+            }
+            val pillBg = if (relation == OverviewMonthRelation.FUTURE) {
+                Sky400.copy(alpha = 0.14f)
+            } else {
+                Zinc850
+            }
+            val pillColor = if (relation == OverviewMonthRelation.FUTURE) Sky400 else Zinc300
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = OverviewMonth.heroLabel(selectedMonth, currentTorontoMonth),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Zinc400,
+                    modifier = Modifier.testTag("overview_month_hero_label")
+                )
+                if (pillText != null) {
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = pillColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("overview_month_hero_pill")
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            AutoFitAnimatedCurrencyText(
+                amount = metrics.net,
+                color = if (OverviewMonth.isNegativeAmount(metrics.net)) Rose400 else Zinc100,
+                style = MaterialTheme.typography.displaySmall,
+                modifier = Modifier.testTag("overview_month_net_value")
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = OverviewMonth.heroCaption(metrics.income, metrics.expenses),
+                style = MaterialTheme.typography.bodySmall,
+                color = Zinc500,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("overview_month_hero_caption")
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            DashboardNetBalanceSummary(
+                netBalance = metrics.netBalance,
+                isLoading = false,
+                caption = OverviewMonth.netBalanceCaption(selectedMonth, currentTorontoMonth)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoFitAnimatedCurrencyText(
+    amount: Double,
+    color: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier
+) {
+    val animated by animateFloatAsState(
+        targetValue = amount.toFloat(),
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "overview_month_net_roll"
+    )
+    val formatted = FormatUtils.formatCurrency(animated.toDouble(), showCents = true)
+    var fittedFontSize by remember(style.fontSize, formatted.length) { mutableStateOf(style.fontSize) }
+    Text(
+        text = formatted,
+        modifier = modifier,
+        color = color,
+        style = style.copy(
+            fontFamily = MonoFontFamily,
+            fontSize = fittedFontSize
+        ),
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && fittedFontSize.value > 18f) {
+                fittedFontSize = (fittedFontSize.value * 0.9f).sp
+            }
+        }
+    )
+}
+
 @Composable
 internal fun DashboardNetBalanceSummary(
     netBalance: Double?,
     isLoading: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    caption: String = stringResource(R.string.caption_net_balance_formula)
 ) {
     val isNegative = netBalance != null && netBalance < -0.004
     val displayValue = when {
@@ -1533,6 +1757,11 @@ internal fun DashboardNetBalanceSummary(
         isNegative -> Rose400
         else -> Zinc100
     }
+    val baseStyle = MaterialTheme.typography.titleLarge.copy(
+        fontFamily = MonoFontFamily,
+        fontWeight = FontWeight.SemiBold
+    )
+    var fittedFontSize by remember(baseStyle.fontSize, displayValue.length) { mutableStateOf(baseStyle.fontSize) }
 
     Column(
         modifier = modifier
@@ -1552,17 +1781,23 @@ internal fun DashboardNetBalanceSummary(
         )
         Text(
             text = displayValue,
-            style = MaterialTheme.typography.titleLarge.copy(
-                fontFamily = MonoFontFamily,
-                fontWeight = FontWeight.SemiBold
-            ),
+            style = baseStyle.copy(fontSize = fittedFontSize),
             color = valueColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            onTextLayout = { result ->
+                if (result.didOverflowWidth && fittedFontSize.value > 14f) {
+                    fittedFontSize = (fittedFontSize.value * 0.9f).sp
+                }
+            },
             modifier = Modifier.testTag("dashboard_net_balance_value")
         )
         Text(
-            text = stringResource(R.string.caption_net_balance_formula),
+            text = caption,
             style = MaterialTheme.typography.bodySmall,
-            color = Zinc500
+            color = Zinc500,
+            modifier = Modifier.testTag("dashboard_net_balance_caption")
         )
     }
 }

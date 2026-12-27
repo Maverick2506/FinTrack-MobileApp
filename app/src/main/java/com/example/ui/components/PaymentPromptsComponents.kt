@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,10 +15,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,14 +53,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.ObservedAppRecord
 import com.example.data.ObservedAppsEngine
 import com.example.data.PendingPaymentPrompt
 import com.example.domain.FormatUtils
 import com.example.domain.PaymentNotificationParser
+import com.example.domain.SettingsStatus
+import com.example.domain.SettingsStatusSummary
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.AmberBorder
 import com.example.ui.theme.AmberSurface
@@ -282,10 +295,20 @@ fun PaymentPromptsSettingsSection(
     onAddPackage: (String) -> Unit,
     onClearDisabledObservedApps: () -> Unit,
     onSendTestPrompt: () -> Unit,
-    onPastePaymentAlert: (String) -> Unit
+    onPastePaymentAlert: (String) -> Unit,
+    expanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {},
+    status: SettingsStatusSummary = SettingsStatus.paymentPrompts(
+        enabled = enabled,
+        notificationAccessEnabled = notificationAccessEnabled,
+        hasNotificationPermission = hasNotificationPermission,
+        enabledAppCount = enabledPackages.size,
+        pendingCount = pendingCount
+    )
 ) {
     var showAddAppDialog by remember { mutableStateOf(false) }
     var showPasteAlertDialog by remember { mutableStateOf(false) }
+    var showFullPrivacyText by remember { mutableStateOf(false) }
 
     val packagesToResolve = remember(enabledPackages, observedApps, showAddAppDialog) {
         buildList {
@@ -318,67 +341,53 @@ fun PaymentPromptsSettingsSection(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Payment prompts",
-            style = MaterialTheme.typography.titleSmall,
-            color = Zinc400,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
-                .testTag("settings_payment_prompts_section"),
-            color = Zinc900,
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    val sectionTitle = stringResource(R.string.settings_payment_prompts_title)
+    SettingsGroup(
+        title = sectionTitle,
+        status = status.text,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
+        checked = enabled,
+        onCheckedChange = onToggleEnabled,
+        switchContentDescription = sectionTitle,
+        switchTestTag = "settings_payment_prompts_switch",
+        cardTestTag = "settings_payment_prompts_section"
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = stringResource(R.string.settings_payment_prompts_privacy_short),
+                style = MaterialTheme.typography.bodySmall,
+                color = Zinc400
+            )
+            AnimatedVisibility(
+                visible = showFullPrivacyText,
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Payment prompts",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Zinc100
-                        )
-                        Text(
-                            text = if (enabled) {
-                                "On · asks before recording ($pendingCount pending)"
-                            } else {
-                                "Off by default · never saves transactions automatically"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (enabled) Emerald400 else Zinc400
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = enabled,
-                        onCheckedChange = onToggleEnabled,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Zinc950,
-                            checkedTrackColor = Emerald400,
-                            uncheckedThumbColor = Zinc400,
-                            uncheckedTrackColor = Zinc800
-                        ),
-                        modifier = Modifier.testTag("settings_payment_prompts_switch")
-                    )
-                }
-
                 Text(
-                    text = "When enabled, FinTrack checks each incoming notification's sender package first and drops non-enabled apps without reading, storing, or logging their text. For enabled apps (and shared or pasted alerts), FinTrack reads only the notification title, text, expanded text, and subtext locally on this device to prefill a prompt—never sent to the server, Gemini, backup, or logs.",
+                    text = stringResource(R.string.settings_payment_prompts_privacy_full),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Zinc400
+                    color = Zinc400,
+                    modifier = Modifier.padding(top = 6.dp)
                 )
+            }
+            TextButton(
+                onClick = { showFullPrivacyText = !showFullPrivacyText },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_payment_prompts_privacy_toggle")
+            ) {
+                Text(
+                    text = stringResource(
+                        if (showFullPrivacyText) R.string.settings_show_less else R.string.settings_learn_more
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Emerald400
+                )
+            }
+        }
 
                 // Notification listener access status & button
                 Surface(
@@ -596,7 +605,8 @@ fun PaymentPromptsSettingsSection(
                             Text(
                                 text = "Paste alert",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Zinc100
+                                color = Zinc100,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -626,13 +636,12 @@ fun PaymentPromptsSettingsSection(
                             Text(
                                 text = "Send test prompt",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Emerald400
+                                color = Emerald400,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
                 }
-            }
-        }
     }
 
     if (showAddAppDialog) {

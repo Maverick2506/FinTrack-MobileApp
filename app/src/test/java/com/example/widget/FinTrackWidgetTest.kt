@@ -7,6 +7,8 @@ import com.example.data.model.Debt
 import com.example.data.model.FinTrackSettings
 import com.example.data.model.FinTrackSnapshot
 import com.example.data.model.Recurrence
+import com.example.data.model.SavingsGoal
+import com.example.data.model.SinkingFundInfo
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.CashForecast
@@ -40,7 +42,8 @@ class FinTrackWidgetTest {
 
     private class FakeWidgetStorage(
         initialSnapshot: WidgetSnapshot = WidgetSnapshot(),
-        initialHidden: Boolean = false
+        initialHidden: Boolean = false,
+        initialOverviewPreferences: WidgetOverviewPreferences = WidgetOverviewPreferences()
     ) : WidgetSnapshotStorage {
         private val _snapshotFlow = MutableStateFlow(initialSnapshot)
         override val snapshotFlow: StateFlow<WidgetSnapshot> = _snapshotFlow.asStateFlow()
@@ -48,12 +51,18 @@ class FinTrackWidgetTest {
         private val _hideAmountsFlow = MutableStateFlow(initialHidden)
         override val hideAmountsFlow: StateFlow<Boolean> = _hideAmountsFlow.asStateFlow()
 
+        private val _overviewPreferencesFlow = MutableStateFlow(initialOverviewPreferences.normalized())
+        override val overviewPreferencesFlow: StateFlow<WidgetOverviewPreferences> = _overviewPreferencesFlow.asStateFlow()
+
         var snapshot: WidgetSnapshot
             get() = _snapshotFlow.value
             set(value) { _snapshotFlow.value = value }
         var hideAmounts: Boolean
             get() = _hideAmountsFlow.value
             set(value) { _hideAmountsFlow.value = value }
+        var overviewPreferences: WidgetOverviewPreferences
+            get() = _overviewPreferencesFlow.value
+            set(value) { _overviewPreferencesFlow.value = value.normalized() }
         var clearCalls: Int = 0
         var saveCalls: Int = 0
 
@@ -75,6 +84,11 @@ class FinTrackWidgetTest {
             val next = !_hideAmountsFlow.value
             _hideAmountsFlow.value = next
             return next
+        }
+        override fun readOverviewPreferences(): WidgetOverviewPreferences = _overviewPreferencesFlow.value
+        override fun saveOverviewPreferences(preferences: WidgetOverviewPreferences): Boolean {
+            _overviewPreferencesFlow.value = preferences.normalized()
+            return true
         }
     }
 
@@ -246,7 +260,8 @@ class FinTrackWidgetTest {
         assertEquals("2026-12", mapped.monthSummaryMonth)
         assertEquals(updatedAt, mapped.updatedAtEpochMillis)
 
-        assertEquals(3, mapped.upcomingBills.size)
+        // Overview widget caps bills at 2 (next 2 due by default)
+        assertEquals(2, mapped.upcomingBills.size)
         assertEquals("Internet", mapped.upcomingBills[0].name)
         assertEquals("2026-12-22", mapped.upcomingBills[0].date)
         assertEquals(89.99, mapped.upcomingBills[0].amount!!, 0.001)
@@ -259,10 +274,10 @@ class FinTrackWidgetTest {
         assertFalse(mapped.upcomingBills[1].isSubscription)
         assertEquals(WidgetIntents.DEST_LEDGER, WidgetIntents.destinationForBill(mapped.upcomingBills[1].isSubscription))
 
-        assertEquals("Gym", mapped.upcomingBills[2].name)
-        assertEquals("2026-12-29", mapped.upcomingBills[2].date)
-        assertEquals(55.00, mapped.upcomingBills[2].amount!!, 0.001)
-        assertTrue(mapped.upcomingBills[2].isSubscription)
+        // First active debt in list order is captured automatically
+        assertEquals("Auto Loan", mapped.featuredDebt?.name)
+        assertEquals(4500.00, mapped.featuredDebt?.balanceLeft!!, 0.001)
+        assertEquals(0.55f, mapped.featuredDebt?.progressFraction!!, 0.001f)
 
         val presentation = WidgetPresentationMapper.buildOverview(
             snapshot = mapped,
@@ -355,20 +370,18 @@ class FinTrackWidgetTest {
             hasDashboardChecking = true
         )
 
-        // Case A: Dec 31 bill is unpaid -> saves Dec 31 Phone, Jan 1 Rent, and Jan 5 Hydro in date order
+        // Case A: Dec 31 bill is unpaid -> saves next 2 bills: Dec 31 Phone and Jan 1 Rent in date order
         val mappedWithToday = WidgetSnapshotMapper.fromSnapshot(
             snapshot = snapshot,
             serverForecast = sampleServerForecast(),
             updatedAtEpochMillis = 1_767_200_000_000L,
             today = lastDay
         )
-        assertEquals(3, mappedWithToday.upcomingBills.size)
+        assertEquals(2, mappedWithToday.upcomingBills.size)
         assertEquals("Phone", mappedWithToday.upcomingBills[0].name)
         assertEquals("2026-12-31", mappedWithToday.upcomingBills[0].date)
         assertEquals("Rent", mappedWithToday.upcomingBills[1].name)
         assertEquals("2027-01-01", mappedWithToday.upcomingBills[1].date)
-        assertEquals("Hydro", mappedWithToday.upcomingBills[2].name)
-        assertEquals("2027-01-05", mappedWithToday.upcomingBills[2].date)
         // Month expenses come from server totalSpending (120.00), NOT unpaid Dec 31 or Jan bills
         assertEquals(120.00, mappedWithToday.monthExpenses!!, 0.001)
 
@@ -524,13 +537,16 @@ class FinTrackWidgetTest {
         assertEquals(OverviewWidgetTier.FULL, default4x4)
         assertTrue(default4x4.showBills && default4x4.showInOut && default4x4.showAccountFigures && default4x4.showNetBalance)
 
-        // Drop order as height shrinks: bills -> in/out -> small figures -> Net balance last
-        val noBills = OverviewWidgetTier.resolve(heightDp = 240f, fontScale = 1.0f, billCount = 2)
+        // Drop order as height shrinks (with rounded tiles for Hero, Net/Checking, In/Out, Bills):
+        // 2 bills -> 1 bill -> NO_BILLS -> NO_IN_OUT -> NET_BALANCE_ONLY -> HERO_ONLY
+        val reqNoBills1x = OverviewWidgetLayoutSpec.requiredHeightDp(OverviewWidgetTier.NO_BILLS, 1.0f, billCount = 0)
+        val reqNoInOut1x = OverviewWidgetLayoutSpec.requiredHeightDp(OverviewWidgetTier.NO_IN_OUT, 1.0f, billCount = 0)
+        val noBills = OverviewWidgetTier.resolve(heightDp = reqNoBills1x + 1f, fontScale = 1.0f, billCount = 2)
         assertEquals(OverviewWidgetTier.NO_BILLS, noBills)
         assertFalse(noBills.showBills)
         assertTrue(noBills.showInOut && noBills.showAccountFigures && noBills.showNetBalance)
 
-        val noInOut = OverviewWidgetTier.resolve(heightDp = 180f, fontScale = 1.0f, billCount = 2)
+        val noInOut = OverviewWidgetTier.resolve(heightDp = reqNoInOut1x + 1f, fontScale = 1.0f, billCount = 2)
         assertEquals(OverviewWidgetTier.NO_IN_OUT, noInOut)
         assertFalse(noInOut.showBills || noInOut.showInOut)
         assertTrue(noInOut.showAccountFigures && noInOut.showNetBalance)
@@ -541,7 +557,7 @@ class FinTrackWidgetTest {
         assertTrue(compact4x2At1x.showNetBalance)
         assertFalse(compact4x2At1x.showAccountFigures)
 
-        val compact4x2At1_3x = OverviewWidgetTier.resolve(heightDp = 130f, fontScale = 1.3f)
+        val compact4x2At1_3x = OverviewWidgetTier.resolve(heightDp = 132f, fontScale = 1.3f)
         assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, compact4x2At1_3x)
         assertTrue(compact4x2At1_3x.showNetBalance)
 
@@ -562,49 +578,61 @@ class FinTrackWidgetTest {
         val longAmount = "-$12,345.67"
         val tileTextWidth = ((innerWidth360Phone - OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP) / 2f) -
             (2f * OverviewWidgetLayoutSpec.METRIC_TILE_HPAD_DP)
-        val tileSp = WidgetTextSizing.fitMonospaceSp(
-            textLength = longAmount.length,
+        val longParts = WidgetPresentationMapper.splitCurrency(longAmount)
+        val tileSp = WidgetTextSizing.fitSplitCurrencySp(
+            parts = longParts,
             availableWidthDp = tileTextWidth,
             maxSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MAX_SP,
             minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
             fontScale = 1.3f
         )
-        assertTrue(
-            WidgetTextSizing.estimatedMonospaceWidthDp(longAmount.length, tileSp, 1.3f) <= tileTextWidth + 0.5f
-        )
+        val estSplitWidth = (longParts.major.length + longParts.minor.length * 0.68f) *
+            tileSp * WidgetTextSizing.MONO_CHAR_WIDTH_FACTOR * 1.3f
+        assertTrue(estSplitWidth <= tileTextWidth + 0.5f)
 
-        // Smaller resolved layouts keep compact 1.0x scale and exact drop order
+        // Compact 4x4 (300x315dp) fits 2 bills inside tiles and drops Goal/Debt cleanly per drop order
         val resolved4x4Compact = OverviewWidgetLayoutSpec.resolveLayout(
             widthDp = 300f,
-            heightDp = 300f,
+            heightDp = 315f,
             fontScale = 1.0f,
-            availableBills = 5
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
         )
         assertEquals(OverviewWidgetTier.FULL, resolved4x4Compact.tier)
         assertEquals(2, resolved4x4Compact.visibleBillCount)
-        assertTrue(resolved4x4Compact.estimatedContentHeightDp <= 300f)
+        assertTrue(resolved4x4Compact.estimatedContentHeightDp <= 315f)
+        assertTrue(315f - resolved4x4Compact.estimatedContentHeightDp <= 6f)
 
-        val resolvedNoBills = OverviewWidgetLayoutSpec.resolveLayout(300f, 240f, 1.0f, availableBills = 5)
+        val resolvedNoBills = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNoBills1x + 1f, 1.0f, availableBills = 2)
         assertEquals(OverviewWidgetTier.NO_BILLS, resolvedNoBills.tier)
         assertEquals(1.0f, resolvedNoBills.scale, 0.001f)
         assertEquals(0, resolvedNoBills.visibleBillCount)
+        assertFalse(resolvedNoBills.showDebt)
+        assertFalse(resolvedNoBills.showGoal)
 
-        val resolved4x2 = OverviewWidgetLayoutSpec.resolveLayout(300f, 110f, 1.0f, availableBills = 5)
+        val resolved4x2 = OverviewWidgetLayoutSpec.resolveLayout(300f, 110f, 1.0f, availableBills = 2)
         assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, resolved4x2.tier)
         assertEquals(1.0f, resolved4x2.scale, 0.001f)
     }
 
     @Test
-    fun tallOverview430x495_scalesUpTo1_5xEnlargesSafeToSpendMostAddsWholeBillsAndSpreadsRemainder() {
-        // 430dp wide x 495dp tall at 1.0x font scale with 5 stored bills
+    fun tallOverview430x495_scalesUpTo1_5xEnlargesSafeToSpendMostShowsTrackersAndSpreadsRemainder() {
+        // 430dp wide x 495dp tall at 1.0x font scale with 2 bills + side-by-side Debt & Savings goal tiles
         val tall1x = OverviewWidgetLayoutSpec.resolveLayout(
             widthDp = 430f,
             heightDp = 495f,
             fontScale = 1.0f,
-            availableBills = 5
+            availableBills = 5,
+            hasDebt = true,
+            hasGoal = true
         )
         assertEquals(OverviewWidgetTier.FULL, tall1x.tier)
-        assertEquals(1.5f, tall1x.scale, 0.01f)
+        assertTrue("Expected scale >= 1.25x at 430x495 (${tall1x.scale})", tall1x.scale >= 1.25f)
+        assertEquals(2, tall1x.visibleBillCount)
+        assertTrue(tall1x.showDebt)
+        assertTrue(tall1x.showGoal)
+        assertTrue("Debt & Goal tiles should sit side-by-side at 430dp wide", tall1x.trackersSideBySide)
 
         // Safe to Spend grows by the largest ratio of all text elements
         val heroGrowth = tall1x.heroAmountMaxSp / OverviewWidgetLayoutSpec.HERO_AMOUNT_MAX_SP
@@ -621,85 +649,86 @@ class FinTrackWidgetTest {
         assertTrue("Metric label should be >= 12sp (${tall1x.metricLabelSp})", tall1x.metricLabelSp >= 12f)
         assertTrue("In/Out label should be >= 12sp (${tall1x.inOutLabelSp})", tall1x.inOutLabelSp >= 12f)
         assertTrue("Bill date label should be >= 12sp (${tall1x.billDateSp})", tall1x.billDateSp >= 12f)
+        assertTrue("Tracker label should be >= 12sp (${tall1x.trackerLabelSp})", tall1x.trackerLabelSp >= 12f)
 
         // Padding and gaps scaled up meaningfully above compact defaults
         assertTrue(tall1x.outerTopPadDp > OverviewWidgetLayoutSpec.OUTER_TOP_PAD_DP)
         assertTrue(tall1x.sectionGapDp > OverviewWidgetLayoutSpec.SECTION_GAP_DP)
         assertTrue(tall1x.tileVPadDp > OverviewWidgetLayoutSpec.METRIC_TILE_VPAD_DP)
-
-        // Whole extra bills added beyond 2 (3 fit at 495dp, up to 5 when even taller)
-        assertTrue("Expected > 2 bills at 430x495, got ${tall1x.visibleBillCount}", tall1x.visibleBillCount in 3..5)
         assertTrue(tall1x.billRowHeightDp >= OverviewWidgetLayoutSpec.BILL_ROW_TOUCH_TARGET_DP)
 
-        // Remainder spread evenly: fills height without overflow and leaves no large bottom gap
+        // Remainder spread into tiles: fills height without overflow and leaves no empty bottom gap
         assertTrue(
             "Estimated height ${tall1x.estimatedContentHeightDp}dp must fit inside 495dp",
             tall1x.estimatedContentHeightDp <= 495f
         )
         assertTrue(
-            "Bottom gap ${495f - tall1x.estimatedContentHeightDp}dp must be small (<= 8dp)",
-            495f - tall1x.estimatedContentHeightDp <= 8f
+            "Bottom gap ${495f - tall1x.estimatedContentHeightDp}dp must be small (<= 6dp)",
+            495f - tall1x.estimatedContentHeightDp <= 6f
         )
 
-        // Adding another bill row beyond visibleBillCount would not fit within 495dp
-        if (tall1x.visibleBillCount < 5) {
-            val extraRowNeeded = tall1x.billRowHeightDp + OverviewWidgetLayoutSpec.BILL_GAP_MAX_DP
-            val withoutSpreadHeight = tall1x.estimatedContentHeightDp -
-                (7 + (tall1x.visibleBillCount - 1)) * (tall1x.sectionGapDp - OverviewWidgetLayoutSpec.SECTION_GAP_MAX_DP).coerceAtLeast(0f)
-            assertTrue(withoutSpreadHeight + extraRowNeeded > 495f - OverviewWidgetLayoutSpec.STANDARD_SAFETY_BUFFER_DP)
-        }
-
-        // Even taller widget (~600dp) fits all 5 whole bill rows without exceeding 5
+        // Even taller widget (~600dp) reaches full 1.5x scale, caps bills at 2, and leaves no bottom gap
         val extraTall = OverviewWidgetLayoutSpec.resolveLayout(
             widthDp = 430f,
             heightDp = 600f,
             fontScale = 1.0f,
-            availableBills = 5
+            availableBills = 5,
+            hasDebt = true,
+            hasGoal = true
         )
-        assertEquals(5, extraTall.visibleBillCount)
+        assertEquals(1.5f, extraTall.scale, 0.01f)
+        assertEquals(2, extraTall.visibleBillCount)
+        assertTrue(extraTall.showDebt && extraTall.showGoal)
         assertTrue(extraTall.estimatedContentHeightDp <= 600f)
-        assertTrue(600f - extraTall.estimatedContentHeightDp <= 8f)
+        assertTrue(600f - extraTall.estimatedContentHeightDp <= 6f)
 
-        // 430x495 at 1.3x font scale also scales cleanly with zero clipping and no large bottom gap
+        // 430x495 at 1.3x font scale also fits cleanly with zero clipping and no large bottom gap
         val tall1_3x = OverviewWidgetLayoutSpec.resolveLayout(
             widthDp = 430f,
             heightDp = 495f,
             fontScale = 1.3f,
-            availableBills = 5
+            availableBills = 5,
+            hasDebt = true,
+            hasGoal = true
         )
         assertEquals(OverviewWidgetTier.FULL, tall1_3x.tier)
-        assertTrue("Should scale up at 430x495 @ 1.3x (${tall1_3x.scale})", tall1_3x.scale > 1.25f)
-        assertTrue(tall1_3x.metricLabelSp >= 12f)
+        assertEquals(2, tall1_3x.visibleBillCount)
+        assertTrue(tall1_3x.showDebt && tall1_3x.showGoal)
         assertTrue(tall1_3x.estimatedContentHeightDp <= 495f)
-        assertTrue(495f - tall1_3x.estimatedContentHeightDp <= 8f)
+        assertTrue(495f - tall1_3x.estimatedContentHeightDp <= 6f)
 
         // Narrow 360dp phone (~300dp widget) stretched tall to 495dp at 1.3x font scale never cuts off amounts
         val narrowTall1_3x = OverviewWidgetLayoutSpec.resolveLayout(
             widthDp = 300f,
             heightDp = 495f,
             fontScale = 1.3f,
-            availableBills = 5
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
         )
         assertEquals(OverviewWidgetTier.FULL, narrowTall1_3x.tier)
+        assertFalse("Trackers should stack on narrow 300dp width", narrowTall1_3x.trackersSideBySide)
         assertTrue(narrowTall1_3x.estimatedContentHeightDp <= 495f)
+        assertTrue(495f - narrowTall1_3x.estimatedContentHeightDp <= 6f)
         val innerWidth = 300f - 2f * narrowTall1_3x.outerHorizontalPadDp
-        val tileTextWidth = ((innerWidth - OverviewWidgetLayoutSpec.METRIC_TILE_GAP_DP) / 2f) -
+        val tileTextWidth = ((innerWidth - narrowTall1_3x.tileRowGapDp) / 2f) -
             (2f * narrowTall1_3x.tileHPadDp)
         val longAmount = "-$12,345.67"
-        val fittedTileSp = WidgetTextSizing.fitMonospaceSp(
-            textLength = longAmount.length,
+        val longParts = WidgetPresentationMapper.splitCurrency(longAmount)
+        val fittedTileSp = WidgetTextSizing.fitSplitCurrencySp(
+            parts = longParts,
             availableWidthDp = tileTextWidth,
             maxSp = narrowTall1_3x.metricValueMaxSp,
             minSp = OverviewWidgetLayoutSpec.METRIC_VALUE_MIN_SP,
             fontScale = 1.3f
         )
-        assertTrue(
-            WidgetTextSizing.estimatedMonospaceWidthDp(longAmount.length, fittedTileSp, 1.3f) <= tileTextWidth + 0.5f
-        )
+        val estWidth = (longParts.major.length + longParts.minor.length * 0.68f) *
+            fittedTileSp * WidgetTextSizing.MONO_CHAR_WIDTH_FACTOR * 1.3f
+        assertTrue(estWidth <= tileTextWidth + 0.5f)
     }
 
     @Test
-    fun snapshotSavesUpToFiveBills_andHideAmountsMasksAllFiveBillsAndDescriptions() {
+    fun snapshotCapsAtTwoBills_andHideAmountsMasksBillsDebtAndGoalAmountsAndProgressBars() {
         val sixBills = (1..6).map { idx ->
             Transaction(
                 id = "bill-$idx",
@@ -715,6 +744,24 @@ class FinTrackWidgetTest {
         val mapped = WidgetSnapshotMapper.fromSnapshot(
             snapshot = FinTrackSnapshot(
                 transactions = sixBills,
+                debts = listOf(
+                    Debt(
+                        id = "debt-1",
+                        name = "Car Loan",
+                        totalAmount = 12000.0,
+                        totalRemaining = 4250.50,
+                        monthlyPayment = 350.0,
+                        isActive = true
+                    )
+                ),
+                savingsGoals = listOf(
+                    SavingsGoal(
+                        id = "goal-1",
+                        name = "Emergency Fund",
+                        targetAmount = 1000.0,
+                        currentAmount = 420.0
+                    )
+                ),
                 settings = FinTrackSettings(checkingBalance = 2500.0),
                 dashboardNetBalance = 420.0,
                 hasDashboardChecking = true
@@ -724,13 +771,13 @@ class FinTrackWidgetTest {
             today = LocalDate.of(2026, 12, 31)
         )
 
-        // Snapshot caps at 5 bills in date order
-        assertEquals(5, mapped.upcomingBills.size)
-        assertEquals(listOf("Bill 1", "Bill 2", "Bill 3", "Bill 4", "Bill 5"), mapped.upcomingBills.map { it.name })
+        // Snapshot caps at 2 bills in date order
+        assertEquals(2, mapped.upcomingBills.size)
+        assertEquals(listOf("Bill 1", "Bill 2"), mapped.upcomingBills.map { it.name })
 
-        // Hide amounts masks every single one of the 5 bills and never leaks their figures in descriptions
+        // Hide amounts masks every bill, debt amount & bar, and goal amount & bar while keeping names visible
         val hidden = WidgetPresentationMapper.buildOverview(mapped, hideAmounts = true)
-        assertEquals(5, hidden.bills.size)
+        assertEquals(2, hidden.bills.size)
         assertEquals("$1,842.50", hidden.safeToSpendText)
         assertEquals("$420.00", hidden.netBalanceText)
         hidden.bills.forEachIndexed { index, bill ->
@@ -739,6 +786,27 @@ class FinTrackWidgetTest {
             assertTrue(bill.contentDescription.contains("hidden", ignoreCase = true))
             assertFalse(bill.contentDescription.contains(rawAmt.toInt().toString()))
         }
+
+        val debtPres = hidden.debt!!
+        assertEquals("Car Loan", debtPres.name)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, debtPres.amountText)
+        assertFalse(debtPres.showProgressBar)
+        assertNull(debtPres.progressPercentText)
+        assertTrue(debtPres.contentDescription.contains("Car Loan"))
+        assertTrue(debtPres.contentDescription.contains("hidden", ignoreCase = true))
+        assertFalse(debtPres.contentDescription.contains("4,250"))
+        assertFalse(debtPres.contentDescription.contains("65"))
+
+        val goalPres = hidden.goal!!
+        assertEquals("Emergency Fund", goalPres.name)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, goalPres.amountText)
+        assertFalse(goalPres.showProgressBar)
+        assertNull(goalPres.progressPercentText)
+        assertTrue(goalPres.contentDescription.contains("Emergency Fund"))
+        assertTrue(goalPres.contentDescription.contains("hidden", ignoreCase = true))
+        assertFalse(goalPres.contentDescription.contains("420"))
+        assertFalse(goalPres.contentDescription.contains("1,000"))
+        assertFalse(goalPres.contentDescription.contains("42"))
     }
 
     @Test
@@ -788,7 +856,7 @@ class FinTrackWidgetTest {
         assertTrue("Label must cap at <= 16sp (${medium.labelSp})", medium.labelSp <= 16f)
         assertEquals(medium.labelSp, medium.untilSp, 0.01f)
         assertTrue("Net balance should show when room remains at 200x233", medium.showNetBalance)
-        assertEquals("Net balance", medium.netBalanceLabelText)
+        assertEquals("NET BALANCE", medium.netBalanceLabelText)
         assertTrue(medium.estimatedContentHeightDp <= 233f)
         assertTrue(medium.estimatedAmountWidthDp <= medium.availableTextWidthDp + 0.5f)
         assertTrue(medium.estimatedNetBalanceRowWidthDp <= medium.availableTextWidthDp + 0.5f)
@@ -1250,8 +1318,8 @@ class FinTrackWidgetTest {
         // In equals server totalIncome ($2,100.00), NOT sum of all Dec income ($4,200.00)
         assertEquals(2100.00, mapped.monthIncome!!, 0.001)
         assertEquals("2026-12", mapped.monthSummaryMonth)
-        // Upcoming unpaid bills list is unaffected and still contains all 4 unpaid future bills
-        assertEquals(4, mapped.upcomingBills.size)
+        // Upcoming unpaid bills list takes the next 2 unpaid future bills
+        assertEquals(2, mapped.upcomingBills.size)
 
         val visible = WidgetPresentationMapper.buildOverview(
             snapshot = mapped,
@@ -1586,4 +1654,1356 @@ class FinTrackWidgetTest {
         assertEquals(310.25, janFreshHomeView.expenses!!, 0.001)
         assertEquals(1439.75, janFreshHomeView.net!!, 0.001)
     }
+
+    @Test
+    fun safeToSpendTone_isRedBelowZeroAmberAtZeroGreenAboveZeroOnBothWidgets() {
+        val base = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            nextPayday = "2026-12-24",
+            netBalance = 120.0,
+            monthSummaryMonth = "2026-12"
+        )
+
+        // Below $0 -> NEGATIVE (red)
+        val negSnap = base.copy(safeToSpend = -45.25, safeToSpendIsLow = true)
+        assertEquals(
+            SafeToSpendTone.NEGATIVE,
+            WidgetPresentationMapper.buildOverview(negSnap, hideAmounts = false).safeToSpendTone
+        )
+        assertEquals(
+            SafeToSpendTone.NEGATIVE,
+            WidgetPresentationMapper.buildSafeToSpend(negSnap).safeToSpendTone
+        )
+
+        // Exactly $0 (including -0.0 and tiny rounding dust) -> ZERO (amber)
+        for (zeroVal in listOf(0.0, -0.0, 0.002, -0.002)) {
+            val zeroSnap = base.copy(safeToSpend = zeroVal, safeToSpendIsLow = true)
+            assertEquals(
+                "Expected ZERO for $zeroVal on Overview",
+                SafeToSpendTone.ZERO,
+                WidgetPresentationMapper.buildOverview(zeroSnap, hideAmounts = false).safeToSpendTone
+            )
+            assertEquals(
+                "Expected ZERO for $zeroVal on Safe to Spend",
+                SafeToSpendTone.ZERO,
+                WidgetPresentationMapper.buildSafeToSpend(zeroSnap).safeToSpendTone
+            )
+        }
+
+        // Above $0 -> POSITIVE (green), even when forecast.isLow is true
+        val posLowSnap = base.copy(safeToSpend = 25.00, safeToSpendIsLow = true)
+        assertEquals(
+            SafeToSpendTone.POSITIVE,
+            WidgetPresentationMapper.buildOverview(posLowSnap, hideAmounts = false).safeToSpendTone
+        )
+        assertEquals(
+            SafeToSpendTone.POSITIVE,
+            WidgetPresentationMapper.buildSafeToSpend(posLowSnap).safeToSpendTone
+        )
+
+        val posSnap = base.copy(safeToSpend = 1842.50, safeToSpendIsLow = false)
+        assertEquals(
+            SafeToSpendTone.POSITIVE,
+            WidgetPresentationMapper.buildOverview(posSnap, hideAmounts = false).safeToSpendTone
+        )
+        assertEquals(
+            SafeToSpendTone.POSITIVE,
+            WidgetPresentationMapper.buildSafeToSpend(posSnap).safeToSpendTone
+        )
+
+        // Missing -> UNAVAILABLE (neutral)
+        val missingSnap = base.copy(safeToSpend = null)
+        assertEquals(
+            SafeToSpendTone.UNAVAILABLE,
+            WidgetPresentationMapper.buildOverview(missingSnap, hideAmounts = false).safeToSpendTone
+        )
+        assertEquals(
+            SafeToSpendTone.UNAVAILABLE,
+            WidgetPresentationMapper.buildSafeToSpend(missingSnap).safeToSpendTone
+        )
+    }
+
+    @Test
+    fun billDueText_formatsRelativeDaysAndUpdatesWhenDrawnTheDayAfterRefresh() {
+        val drawDay = LocalDate.of(2026, 12, 20)
+        assertEquals("Today", WidgetPresentationMapper.formatBillDueLabel("2026-12-20", drawDay))
+        assertEquals("Tomorrow", WidgetPresentationMapper.formatBillDueLabel("2026-12-21", drawDay))
+        assertEquals("In 3 days", WidgetPresentationMapper.formatBillDueLabel("2026-12-23", drawDay))
+        assertEquals("In 6 days", WidgetPresentationMapper.formatBillDueLabel("2026-12-26", drawDay))
+        assertEquals("Dec 27", WidgetPresentationMapper.formatBillDueLabel("2026-12-27", drawDay))
+
+        // Snapshot refreshed on Dec 20, then drawn on Dec 21 without another refresh
+        val refreshedOnDec20 = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 500.0,
+            monthSummaryMonth = "2026-12",
+            upcomingBills = listOf(
+                WidgetBillItem(id = "b1", name = "Internet", date = "2026-12-21", amount = 89.99, accountName = "Checking"),
+                WidgetBillItem(id = "b3", name = "Rent", date = "2026-12-27", amount = 1800.00, accountName = "Visa")
+            ),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli()
+        )
+
+        val drawnDec20 = WidgetPresentationMapper.buildOverview(
+            snapshot = refreshedOnDec20,
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12),
+            today = LocalDate.of(2026, 12, 20)
+        )
+        assertEquals("Tomorrow", drawnDec20.bills[0].dateLabel)
+        assertEquals("Tomorrow · Checking", drawnDec20.bills[0].subtitle)
+        assertEquals("Dec 27", drawnDec20.bills[1].dateLabel)
+        assertEquals("Dec 27 · Visa", drawnDec20.bills[1].subtitle)
+
+        // Same un-refreshed snapshot drawn the next day (Dec 21) -> relative labels advance cleanly!
+        val drawnDec21 = WidgetPresentationMapper.buildOverview(
+            snapshot = refreshedOnDec20,
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12),
+            today = LocalDate.of(2026, 12, 21)
+        )
+        assertEquals("Today", drawnDec21.bills[0].dateLabel)
+        assertEquals("Today · Checking", drawnDec21.bills[0].subtitle)
+        assertEquals("In 6 days", drawnDec21.bills[1].dateLabel)
+        assertEquals("In 6 days · Visa", drawnDec21.bills[1].subtitle)
+    }
+
+    @Test
+    fun billRow_showsOptionalPayingAccountAndHideAmountsKeepsSubtitleVisible() {
+        val snapshot = WidgetSnapshotMapper.fromSnapshot(
+            snapshot = FinTrackSnapshot(
+                transactions = listOf(
+                    Transaction(
+                        id = "bill-acct",
+                        name = "Internet",
+                        amount = 89.99,
+                        type = TransactionType.EXPENSE,
+                        category = "Utilities",
+                        date = "2026-12-21",
+                        accountName = "Checking",
+                        isPaid = false
+                    ),
+                    Transaction(
+                        id = "bill-no-acct",
+                        name = "Dentist",
+                        amount = 215.00,
+                        type = TransactionType.EXPENSE,
+                        category = "Health",
+                        date = "2026-12-23",
+                        accountName = "   ",
+                        isPaid = false
+                    )
+                ),
+                settings = FinTrackSettings(checkingBalance = 1500.0),
+                dashboardNetBalance = 300.0,
+                dashboardMonthIncome = 2000.0,
+                dashboardMonthSpending = 500.0,
+                dashboardMonthSummaryMonth = "2026-12",
+                hasDashboardChecking = true
+            ),
+            serverForecast = sampleServerForecast(),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli(),
+            today = LocalDate.of(2026, 12, 20)
+        )
+
+        assertEquals("Checking", snapshot.upcomingBills[0].accountName)
+        assertNull(snapshot.upcomingBills[1].accountName)
+
+        val visible = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12),
+            today = LocalDate.of(2026, 12, 20)
+        )
+        assertEquals("Tomorrow · Checking", visible.bills[0].subtitle)
+        assertEquals("In 3 days", visible.bills[1].subtitle)
+        assertFalse(visible.bills[1].subtitle.contains("·"))
+        assertTrue(visible.bills[0].contentDescription.contains("Checking"))
+        assertTrue(visible.bills[0].contentDescription.contains("$89.99"))
+
+        // Hide amounts masks only the amount while keeping bill name, due text, and account visible
+        val hidden = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = true,
+            currentMonth = YearMonth.of(2026, 12),
+            today = LocalDate.of(2026, 12, 20)
+        )
+        assertEquals("Internet", hidden.bills[0].name)
+        assertEquals("Tomorrow · Checking", hidden.bills[0].subtitle)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.bills[0].amountText)
+        assertTrue(hidden.bills[0].contentDescription.contains("Internet"))
+        assertTrue(hidden.bills[0].contentDescription.contains("Tomorrow"))
+        assertTrue(hidden.bills[0].contentDescription.contains("Checking"))
+        assertTrue(hidden.bills[0].contentDescription.contains("hidden"))
+        assertFalse(hidden.bills[0].contentDescription.contains("89.99"))
+
+        assertEquals("Dentist", hidden.bills[1].name)
+        assertEquals("In 3 days", hidden.bills[1].subtitle)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.bills[1].amountText)
+        assertFalse(hidden.bills[1].contentDescription.contains("215"))
+    }
+
+    @Test
+    fun refreshedLayouts_fit430x495_430x365_200x233_andSmallest2x2WithQuieterHeaderButtons() {
+        // Quiet header buttons stay visually small (<= 28dp visual, <= 14dp icon) with >= 40dp tap area
+        assertTrue(OverviewWidgetLayoutSpec.HEADER_TOUCH_TARGET_DP >= 40f)
+        assertTrue(OverviewWidgetLayoutSpec.HEADER_BUTTON_VISUAL_MIN_DP <= 26f)
+        assertTrue(OverviewWidgetLayoutSpec.HEADER_BUTTON_VISUAL_MAX_DP <= 28f)
+        assertTrue(OverviewWidgetLayoutSpec.HEADER_ICON_MAX_DP <= 14f)
+
+        // 430x495dp @ 1.0x: fits 2 bills + side-by-side Debt & Savings goal tiles with zero empty bottom gap
+        val tall495 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 495f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, tall495.tier)
+        assertTrue(tall495.scale >= 1.25f)
+        assertEquals(2, tall495.visibleBillCount)
+        assertTrue(tall495.showDebt)
+        assertTrue(tall495.showGoal)
+        assertTrue(tall495.trackersSideBySide)
+        assertTrue(tall495.estimatedContentHeightDp <= 495f)
+        assertTrue(495f - tall495.estimatedContentHeightDp <= 6f)
+
+        // 430x365dp @ 1.0x and 1.3x: fits FULL cleanly with zero clipping and zero empty bottom gap
+        val mid365At1x = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 365f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, mid365At1x.tier)
+        assertEquals(2, mid365At1x.visibleBillCount)
+        assertTrue(mid365At1x.estimatedContentHeightDp <= 365f)
+        assertTrue(365f - mid365At1x.estimatedContentHeightDp <= 6f)
+
+        val mid365At1_3x = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 365f,
+            fontScale = 1.3f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, mid365At1_3x.tier)
+        assertTrue(mid365At1_3x.visibleBillCount >= 1)
+        assertTrue(mid365At1_3x.estimatedContentHeightDp <= 365f)
+        assertTrue(365f - mid365At1_3x.estimatedContentHeightDp <= 6f)
+
+        // 200x233dp Safe to Spend @ 1.0x and 1.3x with long negative amounts never clips
+        val safe200 = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 200f,
+            heightDp = 233f,
+            fontScale = 1.0f,
+            amountLength = "-$12,345.67".length,
+            netBalanceLength = "-$12,345.67".length
+        )
+        assertTrue(safe200.showNetBalance)
+        assertTrue(safe200.addButtonHeightDp >= 48f)
+        assertTrue(safe200.estimatedContentHeightDp <= 233f)
+        assertTrue(safe200.estimatedAmountWidthDp <= safe200.availableTextWidthDp + 0.5f)
+        assertTrue(safe200.estimatedNetBalanceRowWidthDp <= safe200.availableTextWidthDp + 0.5f)
+
+        // Smallest 2x2 (110x110dp @ 1.0x and 148x135dp @ 1.3x) stays compact and drops Net balance first
+        val smallest1x = SafeToSpendWidgetLayoutSpec.resolve(
+            widthDp = 110f,
+            heightDp = 110f,
+            fontScale = 1.0f,
+            amountLength = "-$12,345.67".length,
+            netBalanceLength = "-$12,345.67".length
+        )
+        assertFalse(smallest1x.showNetBalance)
+        assertTrue(smallest1x.addButtonHeightDp >= 48f)
+        assertTrue(smallest1x.estimatedContentHeightDp <= 110.5f)
+        assertTrue(smallest1x.estimatedAmountWidthDp <= smallest1x.availableTextWidthDp + 0.5f)
+    }
+
+    // -------------------------------------------------------------------------
+    // Version 31 tests: Overview content changes, pickers, fallbacks, drop order
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun billSelection_automaticPickedRecurringNextOccurrenceAndMissingFallback() {
+        val today = LocalDate.of(2026, 12, 20)
+        val txRentDec = Transaction(
+            id = "rent-dec",
+            name = "Rent",
+            amount = 1800.0,
+            type = TransactionType.EXPENSE,
+            category = "Housing",
+            date = "2026-12-01",
+            isPaid = true,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-rent",
+            accountName = "Primary Checking"
+        )
+        val txRentJan = Transaction(
+            id = "rent-jan",
+            name = "Rent",
+            amount = 1800.0,
+            type = TransactionType.EXPENSE,
+            category = "Housing",
+            date = "2027-01-01",
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-rent",
+            accountName = "Primary Checking"
+        )
+        val txRentFeb = Transaction(
+            id = "rent-feb",
+            name = "Rent",
+            amount = 1800.0,
+            type = TransactionType.EXPENSE,
+            category = "Housing",
+            date = "2027-02-01",
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-rent",
+            accountName = "Primary Checking"
+        )
+        val txGym = Transaction(
+            id = "gym-1",
+            name = "Gym",
+            amount = 55.0,
+            type = TransactionType.EXPENSE,
+            category = "Fitness",
+            date = "2026-12-22",
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-gym",
+            accountName = "Visa"
+        )
+        val txPhone = Transaction(
+            id = "phone-1",
+            name = "Rogers",
+            amount = 90.0,
+            type = TransactionType.EXPENSE,
+            category = "Utilities",
+            date = "2026-12-24",
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-rogers",
+            accountName = "Primary Checking"
+        )
+        val txCarIns = Transaction(
+            id = "ins-1",
+            name = "Car Insurance",
+            amount = 165.0,
+            type = TransactionType.EXPENSE,
+            category = "Auto",
+            date = "2026-12-28",
+            isPaid = false,
+            recurrence = Recurrence.MONTHLY,
+            recurringGroupId = "rg-ins",
+            accountName = "Primary Checking"
+        )
+        val allTxs = listOf(txRentDec, txRentJan, txRentFeb, txGym, txPhone, txCarIns)
+
+        // 1) Automatic -> next 2 due in date order
+        val auto = WidgetSelectionEngine.selectBills(allTxs, today, pickedBillKeys = emptyList())
+        assertEquals(listOf("Gym", "Rogers"), auto.map { it.name })
+
+        // 2) Pick 2 bills (Rent + Car Insurance) -> shows next due occurrence of Rent (Jan 1, not Feb 1), sorted by date
+        val pickedTwo = WidgetSelectionEngine.selectBills(
+            allTxs,
+            today,
+            pickedBillKeys = listOf(
+                WidgetSelectionEngine.billSelectionKey(txRentJan),
+                WidgetSelectionEngine.billSelectionKey(txCarIns)
+            )
+        )
+        assertEquals(listOf("Car Insurance", "Rent"), pickedTwo.map { it.name })
+        assertEquals(listOf("2026-12-28", "2027-01-01"), pickedTwo.map { it.date })
+        assertEquals("Primary Checking", pickedTwo[1].accountName)
+
+        // 3) Pick 1 bill (Rent) -> fills second slot with next due bill (Gym), sorted by date
+        val pickedOne = WidgetSelectionEngine.selectBills(
+            allTxs,
+            today,
+            pickedBillKeys = listOf(WidgetSelectionEngine.billSelectionKey(txRentJan))
+        )
+        assertEquals(listOf("Gym", "Rent"), pickedOne.map { it.name })
+        assertEquals(listOf("2026-12-22", "2027-01-01"), pickedOne.map { it.date })
+
+        // 4) Picked bill has NO upcoming occurrence -> fills that slot with next due bill instead
+        val pickedWithMissing = WidgetSelectionEngine.selectBills(
+            allTxs,
+            today,
+            pickedBillKeys = listOf("group:rg-cancelled", WidgetSelectionEngine.billSelectionKey(txCarIns))
+        )
+        assertEquals(listOf("Gym", "Car Insurance"), pickedWithMissing.map { it.name })
+
+        // 5) Both picked bills have no upcoming occurrence -> falls back to next 2 due
+        val bothMissing = WidgetSelectionEngine.selectBills(
+            allTxs,
+            today,
+            pickedBillKeys = listOf("group:rg-gone-1", "name:gone-2")
+        )
+        assertEquals(listOf("Gym", "Rogers"), bothMissing.map { it.name })
+
+        // 6) No upcoming bills at all -> empty list
+        val none = WidgetSelectionEngine.selectBills(listOf(txRentDec), today, pickedBillKeys = listOf("group:rg-rent"))
+        assertTrue(none.isEmpty())
+    }
+
+    @Test
+    fun debtSelection_respectsListOrderPickedItemPaidOffDeletedAndNoDebts() {
+        val paidOffFirst = Debt(
+            id = "d0",
+            name = "Old Phone",
+            totalAmount = 1000.0,
+            totalRemaining = 0.0,
+            monthlyPayment = 50.0,
+            isActive = true
+        )
+        val firstActive = Debt(
+            id = "d1",
+            name = "Student Loan",
+            totalAmount = 20000.0,
+            totalRemaining = 12000.0,
+            monthlyPayment = 400.0,
+            isActive = true
+        )
+        val secondActive = Debt(
+            id = "d2",
+            name = "Car Loan",
+            totalAmount = 15000.0,
+            totalRemaining = 6000.0,
+            monthlyPayment = 320.0,
+            isActive = true
+        )
+        val inactiveDebt = Debt(
+            id = "d3",
+            name = "Archived Loan",
+            totalAmount = 5000.0,
+            totalRemaining = 1000.0,
+            monthlyPayment = 100.0,
+            isActive = false
+        )
+        val debts = listOf(paidOffFirst, firstActive, secondActive, inactiveDebt)
+
+        // Default (Automatic): first active debt with remaining balance > 0 in list order
+        val auto = WidgetSelectionEngine.selectDebt(debts, pickedDebtId = null)!!
+        assertEquals("d1", auto.id)
+        assertEquals("Student Loan", auto.name)
+        assertEquals(12000.0, auto.balanceLeft, 0.001)
+        assertEquals(0.4f, auto.progressFraction, 0.001f)
+
+        // Picked active debt: returns Car Loan with 60% paid off
+        val picked = WidgetSelectionEngine.selectDebt(debts, pickedDebtId = "d2")!!
+        assertEquals("d2", picked.id)
+        assertEquals("Car Loan", picked.name)
+        assertEquals(6000.0, picked.balanceLeft, 0.001)
+        assertEquals(0.6f, picked.progressFraction, 0.001f)
+
+        // Picked debt was paid off (remaining = 0) -> falls back to default (Student Loan)
+        val pickedPaidOff = WidgetSelectionEngine.selectDebt(debts, pickedDebtId = "d0")!!
+        assertEquals("d1", pickedPaidOff.id)
+
+        // Picked debt was marked inactive -> falls back to default (Student Loan)
+        val pickedInactive = WidgetSelectionEngine.selectDebt(debts, pickedDebtId = "d3")!!
+        assertEquals("d1", pickedInactive.id)
+
+        // Picked debt was deleted -> falls back to default (Student Loan)
+        val pickedDeleted = WidgetSelectionEngine.selectDebt(debts, pickedDebtId = "d-missing")!!
+        assertEquals("d1", pickedDeleted.id)
+
+        // No active debts -> returns null (row omitted)
+        assertNull(WidgetSelectionEngine.selectDebt(listOf(paidOffFirst, inactiveDebt), pickedDebtId = "d2"))
+        assertNull(WidgetSelectionEngine.selectDebt(emptyList(), pickedDebtId = null))
+    }
+
+    @Test
+    fun savingsGoalSelection_respectsListOrderPickedItemCompletedDeletedAndNoGoals() {
+        val completedByAmount = SavingsGoal(
+            id = "g0",
+            name = "New Laptop",
+            targetAmount = 1500.0,
+            currentAmount = 1500.0
+        )
+        val completedSinkingFund = SavingsGoal(
+            id = "g1",
+            name = "Car Tires",
+            targetAmount = 800.0,
+            currentAmount = 600.0,
+            sinkingFund = SinkingFundInfo(
+                targetAmount = 800.0,
+                done = true
+            )
+        )
+        val firstActive = SavingsGoal(
+            id = "g2",
+            name = "Emergency Fund",
+            targetAmount = 1000.0,
+            currentAmount = 420.0
+        )
+        val secondActive = SavingsGoal(
+            id = "g3",
+            name = "Japan Trip",
+            targetAmount = 5000.0,
+            currentAmount = 1250.50
+        )
+        val goals = listOf(completedByAmount, completedSinkingFund, firstActive, secondActive)
+
+        // Default (Automatic): first uncompleted goal in Savings list order
+        val auto = WidgetSelectionEngine.selectGoal(goals, pickedGoalId = null)!!
+        assertEquals("g2", auto.id)
+        assertEquals("Emergency Fund", auto.name)
+        assertEquals(420.0, auto.currentAmount, 0.001)
+        assertEquals(1000.0, auto.targetAmount, 0.001)
+        assertEquals(0.42f, auto.progressFraction, 0.001f)
+        assertEquals("$420 / $1,000", WidgetSelectionEngine.formatGoalProgressAmount(auto.currentAmount, auto.targetAmount))
+
+        // Picked uncompleted goal: returns Japan Trip
+        val picked = WidgetSelectionEngine.selectGoal(goals, pickedGoalId = "g3")!!
+        assertEquals("g3", picked.id)
+        assertEquals("Japan Trip", picked.name)
+        assertEquals("$1,250.50 / $5,000", WidgetSelectionEngine.formatGoalProgressAmount(picked.currentAmount, picked.targetAmount))
+
+        // Picked goal completed via currentAmount >= target -> falls back to default (Emergency Fund)
+        val pickedCompletedAmount = WidgetSelectionEngine.selectGoal(goals, pickedGoalId = "g0")!!
+        assertEquals("g2", pickedCompletedAmount.id)
+
+        // Picked goal completed via sinkingFund.done == true -> falls back to default (Emergency Fund)
+        val pickedCompletedFund = WidgetSelectionEngine.selectGoal(goals, pickedGoalId = "g1")!!
+        assertEquals("g2", pickedCompletedFund.id)
+
+        // Picked goal deleted -> falls back to default (Emergency Fund)
+        val pickedDeleted = WidgetSelectionEngine.selectGoal(goals, pickedGoalId = "g-deleted")!!
+        assertEquals("g2", pickedDeleted.id)
+
+        // No active goals -> returns null (row omitted)
+        assertNull(WidgetSelectionEngine.selectGoal(listOf(completedByAmount, completedSinkingFund), pickedGoalId = "g2"))
+        assertNull(WidgetSelectionEngine.selectGoal(emptyList(), pickedGoalId = null))
+    }
+
+    @Test
+    fun overviewDropOrder_dropsGoalThenDebtThenSecondBillThenFirstBillAndNeverClipsLongAmounts() {
+        val fs = 1.0f
+        val reqFull = OverviewWidgetLayoutSpec.requiredHeightDp(
+            OverviewWidgetTier.FULL, fs, billCount = 2, showDebt = true, showGoal = true
+        )
+        val reqNoGoal = OverviewWidgetLayoutSpec.requiredHeightDp(
+            OverviewWidgetTier.FULL, fs, billCount = 2, showDebt = true, showGoal = false
+        )
+        val reqNoTrackers = OverviewWidgetLayoutSpec.requiredHeightDp(
+            OverviewWidgetTier.FULL, fs, billCount = 2, showDebt = false, showGoal = false
+        )
+        val reqOneBill = OverviewWidgetLayoutSpec.requiredHeightDp(
+            OverviewWidgetTier.FULL, fs, billCount = 1, showDebt = false, showGoal = false
+        )
+        val reqNoBills = OverviewWidgetLayoutSpec.requiredHeightDp(OverviewWidgetTier.NO_BILLS, fs, billCount = 0)
+        val reqNoInOut = OverviewWidgetLayoutSpec.requiredHeightDp(OverviewWidgetTier.NO_IN_OUT, fs, billCount = 0)
+        val reqNetOnly = OverviewWidgetLayoutSpec.requiredHeightDp(OverviewWidgetTier.NET_BALANCE_ONLY, fs, billCount = 0)
+
+        // Strict descending order of height thresholds
+        assertTrue(reqFull > reqNoGoal)
+        assertTrue(reqNoGoal > reqNoTrackers)
+        assertTrue(reqNoTrackers > reqOneBill)
+        assertTrue(reqOneBill > reqNoBills)
+        assertTrue(reqNoBills > reqNoInOut)
+        assertTrue(reqNoInOut > reqNetOnly)
+
+        // Step 1: Full fits 2 bills + Debt + Goal
+        val sFull = OverviewWidgetLayoutSpec.resolveLayout(300f, reqFull + 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.FULL, sFull.tier)
+        assertEquals(2, sFull.visibleBillCount)
+        assertTrue(sFull.showDebt && sFull.showGoal)
+
+        // Step 2: Just below full -> drops Savings goal FIRST
+        val sDropGoal = OverviewWidgetLayoutSpec.resolveLayout(300f, reqFull - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.FULL, sDropGoal.tier)
+        assertEquals(2, sDropGoal.visibleBillCount)
+        assertTrue(sDropGoal.showDebt)
+        assertFalse(sDropGoal.showGoal)
+
+        // Step 3: Below Debt -> drops Debt SECOND
+        val sDropDebt = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNoGoal - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.FULL, sDropDebt.tier)
+        assertEquals(2, sDropDebt.visibleBillCount)
+        assertFalse(sDropDebt.showDebt)
+        assertFalse(sDropDebt.showGoal)
+
+        // Step 4: Below 2 bills -> drops SECOND bill THIRD (keeps 1 bill)
+        val sDropSecondBill = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNoTrackers - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.FULL, sDropSecondBill.tier)
+        assertEquals(1, sDropSecondBill.visibleBillCount)
+        assertFalse(sDropSecondBill.showDebt || sDropSecondBill.showGoal)
+
+        // Step 5: Below 1 bill -> NO_BILLS
+        val sNoBills = OverviewWidgetLayoutSpec.resolveLayout(300f, reqOneBill - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.NO_BILLS, sNoBills.tier)
+        assertEquals(0, sNoBills.visibleBillCount)
+
+        // Step 6: Below NO_BILLS -> NO_IN_OUT (single Net balance / Checking row still visible)
+        val sNoInOut = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNoBills - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.NO_IN_OUT, sNoInOut.tier)
+        assertTrue(sNoInOut.tier.showAccountFigures && sNoInOut.tier.showNetBalance)
+
+        // Step 7: Below NO_IN_OUT -> NET_BALANCE_ONLY
+        val sNetOnly = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNoInOut - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, sNetOnly.tier)
+        assertTrue(sNetOnly.tier.showNetBalance)
+        assertFalse(sNetOnly.tier.showAccountFigures)
+
+        // Step 8: Below NET_BALANCE_ONLY -> HERO_ONLY
+        val sHeroOnly = OverviewWidgetLayoutSpec.resolveLayout(300f, reqNetOnly - 1f, fs, availableBills = 2, hasDebt = true, hasGoal = true)
+        assertEquals(OverviewWidgetTier.HERO_ONLY, sHeroOnly.tier)
+
+        // Long goal amount ("$12,345 / $50,000") never clips at 360dp phone width (~300dp widget) and 1.3x font scale
+        val narrow1_3x = OverviewWidgetLayoutSpec.resolveLayout(300f, 380f, 1.3f, availableBills = 2, hasDebt = true, hasGoal = true)
+        val innerWidth = 300f - 2f * narrow1_3x.outerHorizontalPadDp
+        val goalValueWidth = (innerWidth * 0.56f).coerceAtLeast(110f)
+        val longGoalAmount = "$12,345 / $50,000"
+        val fittedGoalSp = WidgetTextSizing.fitMonospaceSp(
+            textLength = longGoalAmount.length,
+            availableWidthDp = goalValueWidth,
+            maxSp = narrow1_3x.trackerValueMaxSp,
+            minSp = OverviewWidgetLayoutSpec.TRACKER_VALUE_MIN_SP,
+            fontScale = 1.3f
+        )
+        assertTrue(
+            WidgetTextSizing.estimatedMonospaceWidthDp(longGoalAmount.length, fittedGoalSp, 1.3f) <= goalValueWidth + 0.5f
+        )
+    }
+
+    @Test
+    fun widgetOverviewPreferences_persistLocallyInStoreAndAreUsedByReadOnlyRefresh() = runTest {
+        val context = RuntimeEnvironment.getApplication()
+        val prefsName = "test_widget_overview_prefs_${System.nanoTime()}"
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val crypto = ReversingTestCrypto()
+
+        val store1 = WidgetSnapshotStore(prefs, crypto)
+        assertEquals(WidgetOverviewPreferences(), store1.readOverviewPreferences())
+
+        val chosen = WidgetOverviewPreferences(
+            pickedBillKeys = listOf("group:rg-rent", "group:rg-gym", "group:rg-third-ignored"),
+            pickedDebtId = "d2",
+            pickedGoalId = "g3"
+        )
+        store1.saveOverviewPreferences(chosen)
+        // Normalized to max 2 bills
+        assertEquals(listOf("group:rg-rent", "group:rg-gym"), store1.readOverviewPreferences().pickedBillKeys)
+        assertEquals("d2", store1.readOverviewPreferences().pickedDebtId)
+        assertEquals("g3", store1.readOverviewPreferences().pickedGoalId)
+        assertEquals(store1.readOverviewPreferences(), store1.overviewPreferencesFlow.value)
+
+        // Fresh store instance reading the same local SharedPreferences restores identical choices
+        val store2 = WidgetSnapshotStore(prefs, crypto)
+        assertEquals(listOf("group:rg-rent", "group:rg-gym"), store2.readOverviewPreferences().pickedBillKeys)
+        assertEquals("d2", store2.readOverviewPreferences().pickedDebtId)
+        assertEquals("g3", store2.readOverviewPreferences().pickedGoalId)
+
+        // Settings summary labels default to Automatic when missing/empty and show names when matched
+        val snap = sampleFinTrackSnapshot().copy(
+            debts = listOf(
+                Debt(id = "d1", name = "Student Loan", totalAmount = 5000.0, totalRemaining = 2000.0, monthlyPayment = 150.0, isActive = true),
+                Debt(id = "d2", name = "Car Loan", totalAmount = 10000.0, totalRemaining = 4000.0, monthlyPayment = 250.0, isActive = true)
+            ),
+            savingsGoals = listOf(
+                SavingsGoal(id = "g3", name = "Vacation", targetAmount = 3000.0, currentAmount = 900.0)
+            )
+        )
+        val billOpts = WidgetSelectionEngine.availableBillOptions(
+            snapshot = snap,
+            today = LocalDate.of(2026, 12, 20),
+            pickedBillKeys = listOf("group:rg-internet")
+        )
+        assertEquals("Automatic", WidgetSelectionEngine.billsSummaryLabel(WidgetOverviewPreferences(), billOpts))
+        assertEquals("Internet", WidgetSelectionEngine.billsSummaryLabel(WidgetOverviewPreferences(pickedBillKeys = listOf("group:rg-internet")), billOpts))
+        assertEquals("Car Loan", WidgetSelectionEngine.debtSummaryLabel(store2.readOverviewPreferences(), WidgetSelectionEngine.availableDebtOptions(snap)))
+        assertEquals("Vacation", WidgetSelectionEngine.goalSummaryLabel(store2.readOverviewPreferences(), WidgetSelectionEngine.availableGoalOptions(snap)))
+        assertEquals("Automatic", WidgetSelectionEngine.debtSummaryLabel(WidgetOverviewPreferences(pickedDebtId = "deleted"), WidgetSelectionEngine.availableDebtOptions(snap)))
+    }
+
+    // -------------------------------------------------------------------------
+    // Version 32 tests: Dark tile style, "left" debt label, paid/saved captions,
+    // split currency parts, hidden amounts, and zero bottom gap across all tiers
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun v32_debtLeftLabelAndPaidSavedPercentCaptions_andHideAmountsHidesBarAndCaption() {
+        val snapshot = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 1842.50,
+            nextPayday = "2026-12-24",
+            netBalance = -215.60,
+            checkingBalance = 3410.25,
+            monthIncome = 4200.00,
+            monthExpenses = 1990.11,
+            monthSummaryMonth = "2026-12",
+            featuredDebt = WidgetDebtItem(
+                id = "d-auto",
+                name = "Auto Loan",
+                balanceLeft = 1699.35,
+                totalAmount = 3468.06,
+                progressFraction = 0.51f
+            ),
+            featuredGoal = WidgetGoalItem(
+                id = "g-trip",
+                name = "Japan Trip",
+                currentAmount = 0.0,
+                targetAmount = 5000.0,
+                progressFraction = 0f
+            ),
+            updatedAtEpochMillis = Instant.parse("2026-12-20T14:30:00Z").toEpochMilli()
+        )
+
+        val visible = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12)
+        )
+        val debt = visible.debt!!
+        assertEquals("$1,699.35 left", debt.amountText)
+        assertEquals("51% PAID", debt.progressPercentText)
+        assertTrue(debt.showProgressBar)
+        assertTrue(debt.contentDescription.contains("$1,699.35 left"))
+        assertTrue(debt.contentDescription.contains("51 percent paid off"))
+
+        val goal = visible.goal!!
+        assertEquals("$0 / $5,000", goal.amountText)
+        assertEquals("0% SAVED", goal.progressPercentText)
+        assertTrue(goal.showProgressBar)
+        assertTrue(goal.contentDescription.contains("0 percent saved"))
+
+        // Non-zero goal progress rounds cleanly (e.g. 0.42f -> "42% SAVED")
+        val partialGoalVisible = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot.copy(
+                featuredGoal = WidgetGoalItem(
+                    id = "g-emerg",
+                    name = "Emergency",
+                    currentAmount = 420.0,
+                    targetAmount = 1000.0,
+                    progressFraction = 0.42f
+                )
+            ),
+            hideAmounts = false,
+            currentMonth = YearMonth.of(2026, 12)
+        )
+        assertEquals("42% SAVED", partialGoalVisible.goal!!.progressPercentText)
+
+        // Hide amounts masks debt & goal text and hides BOTH progress bar AND percentage caption
+        val hidden = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = true,
+            currentMonth = YearMonth.of(2026, 12)
+        )
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.debt!!.amountText)
+        assertFalse(hidden.debt!!.showProgressBar)
+        assertNull(hidden.debt!!.progressPercentText)
+        assertFalse(hidden.debt!!.contentDescription.contains("1,699"))
+        assertFalse(hidden.debt!!.contentDescription.contains("51"))
+
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hidden.goal!!.amountText)
+        assertFalse(hidden.goal!!.showProgressBar)
+        assertNull(hidden.goal!!.progressPercentText)
+        assertFalse(hidden.goal!!.contentDescription.contains("5,000"))
+    }
+
+    @Test
+    fun v32_splitCurrency_splitsDollarsAndDimmedCentsOrSuffixesCleanly() {
+        assertEquals(SplitCurrencyParts("$1,699", ".35"), WidgetPresentationMapper.splitCurrency("$1,699.35"))
+        assertEquals(SplitCurrencyParts("-$215", ".60"), WidgetPresentationMapper.splitCurrency("-$215.60"))
+        assertEquals(SplitCurrencyParts("+$4,200", ".00"), WidgetPresentationMapper.splitCurrency("+$4,200.00"))
+        assertEquals(SplitCurrencyParts("$1,699", ".35 left"), WidgetPresentationMapper.splitCurrency("$1,699.35 left"))
+        assertEquals(SplitCurrencyParts("$420", " / $1,000"), WidgetPresentationMapper.splitCurrency("$420 / $1,000"))
+        assertEquals(SplitCurrencyParts("$1,250", ".50 / $5,000"), WidgetPresentationMapper.splitCurrency("$1,250.50 / $5,000"))
+        assertEquals(SplitCurrencyParts("••••", ""), WidgetPresentationMapper.splitCurrency("••••"))
+        assertEquals(SplitCurrencyParts("—", ""), WidgetPresentationMapper.splitCurrency("—"))
+    }
+
+    @Test
+    fun v32_overviewDistributesSpareHeightAcrossAllTiersWithZeroEmptyBottomGap() {
+        val sizes = listOf(
+            // (widthDp, heightDp, fontScale, expectedTier)
+            Triple(430f, 540f, 1.0f) to OverviewWidgetTier.FULL,
+            Triple(430f, 495f, 1.0f) to OverviewWidgetTier.FULL,
+            Triple(430f, 395f, 1.0f) to OverviewWidgetTier.FULL,
+            Triple(300f, 340f, 1.0f) to OverviewWidgetTier.FULL,
+            Triple(300f, 225f, 1.0f) to OverviewWidgetTier.NO_BILLS,
+            Triple(300f, 170f, 1.0f) to OverviewWidgetTier.NO_IN_OUT,
+            Triple(300f, 132f, 1.0f) to OverviewWidgetTier.NET_BALANCE_ONLY,
+            Triple(300f, 110f, 1.0f) to OverviewWidgetTier.NET_BALANCE_ONLY
+        )
+        for ((dims, expectedTier) in sizes) {
+            val (w, h, fs) = dims
+            val layout = OverviewWidgetLayoutSpec.resolveLayout(
+                widthDp = w,
+                heightDp = h,
+                fontScale = fs,
+                availableBills = 2,
+                hasDebt = true,
+                hasGoal = true
+            )
+            assertEquals("Expected $expectedTier for ${w}x${h}@${fs}x", expectedTier, layout.tier)
+            assertTrue(
+                "Estimated height ${layout.estimatedContentHeightDp}dp must not exceed ${h}dp",
+                layout.estimatedContentHeightDp <= h + 0.5f
+            )
+            val gap = h - layout.estimatedContentHeightDp
+            assertTrue(
+                "Empty bottom gap ${gap}dp at ${w}x${h}@${fs}x ($expectedTier) must be <= 6dp",
+                gap <= 6f
+            )
+        }
+
+        // Wide widget shows Debt & Goal side-by-side; narrow widget stacks them
+        val wideLayout = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 495f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertTrue(wideLayout.showDebt && wideLayout.showGoal)
+        assertTrue(wideLayout.trackersSideBySide)
+        assertEquals(OverviewWidgetLayoutSpec.TILE_CORNER_RADIUS_DP, wideLayout.tileCornerRadiusDp, 0.01f)
+        assertTrue(wideLayout.trackerBarHeightDp >= 6f)
+
+        val narrowLayout = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 495f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertTrue(narrowLayout.showDebt && narrowLayout.showGoal)
+        assertFalse(narrowLayout.trackersSideBySide)
+
+        // Long debt "left" amount never clips at 360dp phone width (~300dp widget) and 1.3x font scale
+        val longDebtText = "$12,345.67 left"
+        val debtParts = WidgetPresentationMapper.splitCurrency(longDebtText)
+        val tileInnerWidth = 300f - 2f * narrowLayout.outerHorizontalPadDp - 2f * narrowLayout.tileHPadDp
+        val debtAvail = (tileInnerWidth * 0.56f).coerceAtLeast(80f)
+        val fittedDebtSp = WidgetTextSizing.fitSplitCurrencySp(
+            parts = debtParts,
+            availableWidthDp = debtAvail,
+            maxSp = narrowLayout.trackerValueMaxSp,
+            minSp = OverviewWidgetLayoutSpec.TRACKER_VALUE_MIN_SP,
+            fontScale = 1.3f
+        )
+        val estDebtWidth = (debtParts.major.length + debtParts.minor.length * 0.68f) *
+            fittedDebtSp * WidgetTextSizing.MONO_CHAR_WIDTH_FACTOR * 1.3f
+        assertTrue(estDebtWidth <= debtAvail + 0.5f)
+    }
+
+    // -------------------------------------------------------------------------
+    // Version 33 tests: Enlarged Overview hero Safe to Spend sizing, no-clipping
+    // across 360dp+ widths and 1.3x font scale, and single-card Safe to Spend
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun v33_overviewHeroAmountIsLargestAcrossSizesAndNeverClipsAt360dpOr1_3x() {
+        // 1) Compact 4x4 (300x315dp @ 1.0x): Hero Safe to Spend is >= 2x larger than every other amount
+        val compact4x4 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 315f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, compact4x4.tier)
+        assertTrue("Hero (${compact4x4.heroAmountMaxSp}sp) must be >= 24sp at 4x4", compact4x4.heroAmountMaxSp >= 24f)
+        assertTrue(compact4x4.heroAmountMaxSp >= compact4x4.metricValueMaxSp * 2.0f)
+        assertTrue(compact4x4.heroAmountMaxSp >= compact4x4.inOutValueMaxSp * 2.0f)
+        assertTrue(compact4x4.heroAmountMaxSp >= compact4x4.billAmountMaxSp * 2.0f)
+        assertTrue(compact4x4.heroAmountMaxSp >= compact4x4.trackerValueMaxSp * 2.0f)
+        assertTrue(compact4x4.estimatedContentHeightDp <= 315f)
+
+        // 2) Tall 430x495dp @ 1.0x: Hero grows to ~40sp+ (~2.8x+ larger than metric tiles)
+        val tall495 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 430f,
+            heightDp = 495f,
+            fontScale = 1.0f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, tall495.tier)
+        assertTrue("Hero (${tall495.heroAmountMaxSp}sp) should reach >= 38sp at 430x495", tall495.heroAmountMaxSp >= 38f)
+        assertTrue(tall495.heroAmountMaxSp >= tall495.metricValueMaxSp * 2.5f)
+        assertTrue(tall495.heroAmountMaxSp >= tall495.inOutValueMaxSp * 2.5f)
+        assertTrue(tall495.heroAmountMaxSp >= tall495.billAmountMaxSp * 2.5f)
+        assertTrue(tall495.estimatedContentHeightDp <= 495f)
+        assertTrue(495f - tall495.estimatedContentHeightDp <= 6f)
+
+        // 3) Non-FULL sizes with spare height (e.g. 300x140dp NET_BALANCE_ONLY, 300x230dp NO_BILLS) grow Hero too
+        val netOnlyWithSlack = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 140f,
+            fontScale = 1.0f,
+            availableBills = 2
+        )
+        assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, netOnlyWithSlack.tier)
+        assertTrue(
+            "Hero (${netOnlyWithSlack.heroAmountMaxSp}sp) should grow into spare height at 300x140",
+            netOnlyWithSlack.heroAmountMaxSp > OverviewWidgetLayoutSpec.HERO_AMOUNT_COMPACT_MAX_SP + 8f
+        )
+        assertTrue(netOnlyWithSlack.estimatedContentHeightDp <= 140f)
+
+        val noBillsWithSlack = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 230f,
+            fontScale = 1.0f,
+            availableBills = 2
+        )
+        assertEquals(OverviewWidgetTier.NO_BILLS, noBillsWithSlack.tier)
+        assertTrue(
+            "Hero (${noBillsWithSlack.heroAmountMaxSp}sp) should grow into spare height at 300x230",
+            noBillsWithSlack.heroAmountMaxSp > OverviewWidgetLayoutSpec.HERO_AMOUNT_MAX_SP + 6f
+        )
+        assertTrue(noBillsWithSlack.estimatedContentHeightDp <= 230f)
+
+        // 4) No horizontal or vertical clipping across 360dp+ phone widths, 1.0x/1.3x font scales, and long amounts
+        val testConfigs = listOf(
+            Triple(300f, 110f, 1.0f),
+            Triple(300f, 132f, 1.3f),
+            Triple(300f, 315f, 1.0f),
+            Triple(300f, 495f, 1.3f),
+            Triple(360f, 495f, 1.3f),
+            Triple(430f, 395f, 1.0f),
+            Triple(430f, 495f, 1.0f),
+            Triple(430f, 495f, 1.3f),
+            Triple(430f, 600f, 1.0f)
+        )
+        val longAmounts = listOf("$1,842.50", "-$12,345.67", "-$123,456.78")
+        for ((w, h, fs) in testConfigs) {
+            val layout = OverviewWidgetLayoutSpec.resolveLayout(
+                widthDp = w,
+                heightDp = h,
+                fontScale = fs,
+                availableBills = 2,
+                hasDebt = true,
+                hasGoal = true
+            )
+            assertTrue("Height ${layout.estimatedContentHeightDp}dp must fit ${h}dp for ${w}x${h}@${fs}x",
+                layout.estimatedContentHeightDp <= h + 0.5f)
+            val innerW = (w - 2f * layout.outerHorizontalPadDp).coerceAtLeast(180f)
+            val heroTextW = (innerW - 2f * layout.tileHPadDp).coerceAtLeast(120f)
+            for (amt in longAmounts) {
+                val parts = WidgetPresentationMapper.splitCurrency(amt)
+                val fittedSp = WidgetTextSizing.fitSplitCurrencySp(
+                    parts = parts,
+                    availableWidthDp = heroTextW,
+                    maxSp = layout.heroAmountMaxSp,
+                    minSp = OverviewWidgetLayoutSpec.HERO_AMOUNT_MIN_SP,
+                    fontScale = fs,
+                    minorScale = OverviewWidgetLayoutSpec.HERO_MINOR_SCALE
+                )
+                assertTrue(fittedSp <= layout.heroAmountMaxSp + 0.01f)
+                val estWidth = (parts.major.length + parts.minor.length * OverviewWidgetLayoutSpec.HERO_MINOR_SCALE) *
+                    fittedSp * WidgetTextSizing.MONO_CHAR_WIDTH_FACTOR * fs
+                assertTrue(
+                    "Amount '$amt' width ${estWidth}dp exceeded ${heroTextW}dp at ${w}x${h}@${fs}x",
+                    estWidth <= heroTextW + 0.5f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun v33_safeToSpendSingleCard_hasNoInnerTilePaddingAndFitsEverySizeWithoutClipping() {
+        val sizes = listOf(
+            Triple(110f, 110f, 1.0f),
+            Triple(148f, 135f, 1.3f),
+            Triple(148f, 233f, 1.3f),
+            Triple(200f, 233f, 1.0f),
+            Triple(200f, 233f, 1.3f)
+        )
+        for ((w, h, fs) in sizes) {
+            val metrics = SafeToSpendWidgetLayoutSpec.resolve(
+                widthDp = w,
+                heightDp = h,
+                fontScale = fs,
+                amountLength = "-$12,345.67".length,
+                netBalanceLength = "-$12,345.67".length
+            )
+            // Single card: no nested inner tile padding
+            assertEquals(0f, metrics.tileHorizontalPaddingDp, 0.001f)
+            assertEquals(0f, metrics.tileVerticalPaddingDp, 0.001f)
+            assertTrue(metrics.horizontalPaddingDp >= SafeToSpendWidgetLayoutSpec.HORIZONTAL_PAD_MIN_DP)
+            assertTrue(metrics.addButtonHeightDp >= 48f)
+            assertTrue(metrics.estimatedContentHeightDp <= h + 0.5f)
+            assertTrue(metrics.estimatedAmountWidthDp <= metrics.availableTextWidthDp + 0.5f)
+            if (metrics.showNetBalance) {
+                assertTrue(metrics.estimatedNetBalanceRowWidthDp <= metrics.availableTextWidthDp + 0.5f)
+            }
+        }
+    }
+
+    @Test
+    fun v34_paydayPillFormatting_handlesTodayTomorrowNDaysMissingAndDrawTimeAdvancement() {
+        val dec21 = LocalDate.of(2025, 12, 21)
+        val dec23 = LocalDate.of(2025, 12, 23)
+        val dec24 = LocalDate.of(2025, 12, 24)
+        val dec25 = LocalDate.of(2025, 12, 25)
+
+        // Today, tomorrow, N days, and missing/invalid/past
+        assertEquals("Payday today", WidgetPresentationMapper.formatPaydayPill("2025-12-24", dec24))
+        assertEquals("Dec 24", WidgetPresentationMapper.formatPaydayShortDate("2025-12-24", dec24))
+
+        assertEquals("Tomorrow", WidgetPresentationMapper.formatPaydayPill("2025-12-24", dec23))
+        assertEquals("Dec 24", WidgetPresentationMapper.formatPaydayShortDate("2025-12-24", dec23))
+
+        assertEquals("3 days to payday", WidgetPresentationMapper.formatPaydayPill("2025-12-24", dec21))
+        assertEquals("Dec 24", WidgetPresentationMapper.formatPaydayShortDate("2025-12-24", dec21))
+
+        assertEquals(
+            "14 days to payday",
+            WidgetPresentationMapper.formatPaydayPill("2026-01-04", dec21)
+        )
+        assertEquals(
+            "Jan 4",
+            WidgetPresentationMapper.formatPaydayShortDate("2026-01-04", dec21)
+        )
+
+        // Missing, blank, invalid, and already-passed payday omit the pill cleanly
+        assertNull(WidgetPresentationMapper.formatPaydayPill(null, dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayShortDate(null, dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayPill("   ", dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayShortDate("   ", dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayPill("not-a-date", dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayShortDate("not-a-date", dec21))
+        assertNull(WidgetPresentationMapper.formatPaydayPill("2025-12-24", dec25))
+        assertNull(WidgetPresentationMapper.formatPaydayShortDate("2025-12-24", dec25))
+
+        // Draw-time advancement: same snapshot produces updated countdown as Toronto today moves
+        val snapshot = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 842.50,
+            nextPayday = "2025-12-24",
+            netBalance = 3200.00,
+            checkingBalance = 1800.00,
+            updatedAtEpochMillis = 1_766_300_000_000L
+        )
+        val onDec21 = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = false,
+            today = dec21
+        )
+        assertEquals("3 days to payday", onDec21.paydayPillText)
+        assertEquals("Dec 24", onDec21.paydayShortDateText)
+
+        val onDec23 = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = false,
+            today = dec23
+        )
+        assertEquals("Tomorrow", onDec23.paydayPillText)
+        assertEquals("Dec 24", onDec23.paydayShortDateText)
+
+        val onDec24 = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = false,
+            today = dec24
+        )
+        assertEquals("Payday today", onDec24.paydayPillText)
+        assertEquals("Dec 24", onDec24.paydayShortDateText)
+
+        // Pill remains visible when Hide amounts is enabled
+        val hiddenOnDec21 = WidgetPresentationMapper.buildOverview(
+            snapshot = snapshot,
+            hideAmounts = true,
+            today = dec21
+        )
+        assertEquals("3 days to payday", hiddenOnDec21.paydayPillText)
+        assertEquals("Dec 24", hiddenOnDec21.paydayShortDateText)
+    }
+
+    @Test
+    fun v34_heroPaydayPillLayout_fitsStandardWidthsAndDropsBeforeClippingNarrowHero() {
+        // 1) Normal/wide widths show the pill cleanly alongside Safe to Spend with zero clipping
+        val wideConfigs = listOf(
+            Triple(300f, 315f, 1.0f),
+            Triple(360f, 495f, 1.0f),
+            Triple(430f, 495f, 1.0f),
+            Triple(430f, 495f, 1.3f)
+        )
+        for ((w, h, fs) in wideConfigs) {
+            val layout = OverviewWidgetLayoutSpec.resolveLayout(
+                widthDp = w,
+                heightDp = h,
+                fontScale = fs,
+                availableBills = 2,
+                hasDebt = true,
+                hasGoal = true
+            )
+            val innerW = (w - 2f * layout.outerHorizontalPadDp).coerceAtLeast(180f)
+            val heroTextW = (innerW - 2f * layout.tileHPadDp).coerceAtLeast(120f)
+            val result = OverviewWidgetLayoutSpec.resolveHeroPaydayAndAmount(
+                safeToSpendText = "$1,842.50",
+                paydayPillText = "3 days to payday",
+                heroTextWidthDp = heroTextW,
+                layout = layout,
+                fontScale = fs
+            )
+            assertTrue("Payday pill should show at ${w}x${h}@${fs}x", result.showPaydayPill)
+            assertTrue(result.heroAmountSp >= OverviewWidgetLayoutSpec.HERO_AMOUNT_MIN_SP)
+            assertTrue(
+                "Hero width ${result.estimatedHeroWidthDp}dp must fit ${result.availableHeroWidthDp}dp at ${w}x${h}@${fs}x",
+                result.estimatedHeroWidthDp <= result.availableHeroWidthDp + 0.5f
+            )
+        }
+
+        // 2) Ultra-narrow width with long negative amount & 1.3x font scale drops pill before shrinking below min
+        val narrowLayout = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 220f,
+            heightDp = 315f,
+            fontScale = 1.3f,
+            availableBills = 2
+        )
+        val narrowResult = OverviewWidgetLayoutSpec.resolveHeroPaydayAndAmount(
+            safeToSpendText = "-$123,456.78",
+            paydayPillText = "14 days to payday",
+            heroTextWidthDp = 176f,
+            layout = narrowLayout,
+            fontScale = 1.3f
+        )
+        assertFalse(
+            "Pill must drop when tile is too narrow for both pill and min-size long amount",
+            narrowResult.showPaydayPill
+        )
+        assertTrue(narrowResult.heroAmountSp >= OverviewWidgetLayoutSpec.HERO_AMOUNT_MIN_SP)
+        assertTrue(narrowResult.estimatedHeroWidthDp <= narrowResult.availableHeroWidthDp + 0.5f)
+
+        // 3) Null payday pill never shows pill and gives hero full width
+        val missingPill = OverviewWidgetLayoutSpec.resolveHeroPaydayAndAmount(
+            safeToSpendText = "$1,842.50",
+            paydayPillText = null,
+            heroTextWidthDp = 260f,
+            layout = narrowLayout,
+            fontScale = 1.0f
+        )
+        assertFalse(missingPill.showPaydayPill)
+        assertEquals(260f, missingPill.availableHeroWidthDp, 0.01f)
+    }
+
+    @Test
+    fun v34_billBadgeLetterAndColor_areDeterministicAndHandleDigitsSymbolsAndBlankNames() {
+        // Letter extraction rules
+        assertEquals("G", WidgetPresentationMapper.billBadgeLetter("Gym"))
+        assertEquals("R", WidgetPresentationMapper.billBadgeLetter("rogers"))
+        assertEquals("4", WidgetPresentationMapper.billBadgeLetter("407 ETR"))
+        assertEquals("H", WidgetPresentationMapper.billBadgeLetter("@Home Internet"))
+        assertEquals("1", WidgetPresentationMapper.billBadgeLetter("#1 Fitness"))
+        assertEquals("$", WidgetPresentationMapper.billBadgeLetter("!!!"))
+        assertEquals("$", WidgetPresentationMapper.billBadgeLetter("---"))
+        assertEquals("$", WidgetPresentationMapper.billBadgeLetter(""))
+        assertEquals("$", WidgetPresentationMapper.billBadgeLetter("   "))
+
+        // Deterministic color mapping across repeated calls and case/whitespace variants
+        val sampleNames = listOf(
+            "Gym",
+            "Rogers",
+            "407 ETR",
+            "@Home Internet",
+            "Prime Video",
+            "!!!",
+            ""
+        )
+        val allowedTones = setOf(
+            WidgetBadgeTone.EMERALD,
+            WidgetBadgeTone.SKY,
+            WidgetBadgeTone.AMBER,
+            WidgetBadgeTone.ROSE
+        )
+        for (name in sampleNames) {
+            val first = WidgetPresentationMapper.billBadgeTone(name)
+            val second = WidgetPresentationMapper.billBadgeTone(name)
+            val normalizedVariant = WidgetPresentationMapper.billBadgeTone("  ${name.uppercase()}  ")
+            assertTrue(first in allowedTones)
+            assertEquals("Tone must be deterministic for '$name'", first, second)
+            assertEquals(
+                "Tone must be case- and whitespace-insensitive for '$name'",
+                first,
+                normalizedVariant
+            )
+        }
+
+        // Badge letter & tone stay populated on WidgetBillPresentation even when Hide amounts is on
+        val billSnapshot = WidgetSnapshot(
+            status = WidgetStatus.READY,
+            safeToSpend = 500.0,
+            netBalance = 1200.0,
+            upcomingBills = listOf(
+                WidgetBillItem(
+                    id = "b1",
+                    name = "407 ETR",
+                    amount = 68.40,
+                    date = "2025-12-22",
+                    isSubscription = false,
+                    accountName = "Primary Checking"
+                ),
+                WidgetBillItem(
+                    id = "b2",
+                    name = "!!!",
+                    amount = 19.99,
+                    date = "2025-12-23",
+                    isSubscription = true,
+                    accountName = "Visa"
+                )
+            ),
+            updatedAtEpochMillis = 1_766_300_000_000L
+        )
+        val hiddenPresentation = WidgetPresentationMapper.buildOverview(
+            snapshot = billSnapshot,
+            hideAmounts = true,
+            today = LocalDate.of(2025, 12, 21)
+        )
+        assertEquals(2, hiddenPresentation.bills.size)
+        assertEquals("4", hiddenPresentation.bills[0].badgeLetter)
+        assertEquals(WidgetPresentationMapper.billBadgeTone("407 ETR"), hiddenPresentation.bills[0].badgeTone)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hiddenPresentation.bills[0].amountText)
+        assertEquals("$", hiddenPresentation.bills[1].badgeLetter)
+        assertEquals(WidgetPresentationMapper.billBadgeTone("!!!"), hiddenPresentation.bills[1].badgeTone)
+        assertEquals(WidgetPresentationMapper.MASKED_AMOUNT, hiddenPresentation.bills[1].amountText)
+    }
+
+    @Test
+    fun v34_softTileGapsAndBillRowsWithBadges_fitAt360dpWidthAnd1_3xFontScale() {
+        // Tightened tile gaps (~4dp)
+        assertEquals(4f, OverviewWidgetLayoutSpec.SECTION_GAP_DP, 0.01f)
+        assertTrue(OverviewWidgetLayoutSpec.SECTION_GAP_MAX_DP <= 4.51f)
+
+        // 360dp phone (~300dp widget width) at 1.3x font scale: bill row with 26-28dp badge never clips amount
+        val layout300At13 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 420f,
+            fontScale = 1.3f,
+            availableBills = 2,
+            hasDebt = true,
+            hasGoal = true
+        )
+        assertEquals(OverviewWidgetTier.FULL, layout300At13.tier)
+        assertEquals(2, layout300At13.visibleBillCount)
+        assertTrue(layout300At13.billBadgeSizeDp in 26f..28f)
+        assertTrue(layout300At13.estimatedContentHeightDp <= 420f + 0.5f)
+
+        val innerW = (300f - 2f * layout300At13.outerHorizontalPadDp).coerceAtLeast(180f)
+        val billRowInnerW = (innerW - 2f * layout300At13.billRowHPadDp).coerceAtLeast(120f)
+        val badgeBlockDp = layout300At13.billBadgeSizeDp + 8f
+        val billAmountAvailW = ((billRowInnerW - badgeBlockDp) * 0.44f).coerceAtLeast(76f)
+        val longBillAmount = "$1,234.56"
+        val billParts = WidgetPresentationMapper.splitCurrency(longBillAmount)
+        val minorScale = 0.72f
+        val fittedSp = WidgetTextSizing.fitSplitCurrencySp(
+            parts = billParts,
+            availableWidthDp = billAmountAvailW,
+            maxSp = layout300At13.billAmountMaxSp,
+            minSp = OverviewWidgetLayoutSpec.BILL_AMOUNT_MIN_SP,
+            fontScale = 1.3f,
+            minorScale = minorScale
+        )
+        val estWidth = (billParts.major.length + billParts.minor.length * minorScale) *
+            fittedSp * WidgetTextSizing.MONO_CHAR_WIDTH_FACTOR * 1.3f
+        assertTrue(
+            "Bill amount width ${estWidth}dp exceeded available ${billAmountAvailW}dp at 300dp@1.3x",
+            estWidth <= billAmountAvailW + 0.5f
+        )
+    }
+
+    @Test
+    fun v35_netBalanceAndCheckingIcons_accountForHeightAndFitAt360dpAnd1_3xWithoutClipping() {
+        // 1) metricGridSectionHeightDp accounts for LABEL_ICON_CIRCLE_MIN_DP (14dp) on top of 8.5sp label
+        val expectedMetricRow1x = OverviewWidgetLayoutSpec.SECTION_GAP_DP +
+            (2f * OverviewWidgetLayoutSpec.METRIC_TILE_VPAD_DP) +
+            OverviewWidgetLayoutSpec.LABEL_ICON_CIRCLE_MIN_DP +
+            WidgetTextSizing.lineHeightDp(OverviewWidgetLayoutSpec.METRIC_VALUE_MAX_SP, 1.0f)
+        assertEquals(
+            expectedMetricRow1x,
+            OverviewWidgetLayoutSpec.metricGridSectionHeightDp(1.0f),
+            0.01f
+        )
+
+        // 2) Full 4x4 (300x310 @ 1.0x) and 4x2 (300x110 @ 1.0x) still fit cleanly with the new icons
+        val full310 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 310f,
+            fontScale = 1.0f,
+            availableBills = 2
+        )
+        assertEquals(OverviewWidgetTier.FULL, full310.tier)
+        assertEquals(2, full310.visibleBillCount)
+        assertTrue(full310.estimatedContentHeightDp <= 310f)
+
+        val compact110 = OverviewWidgetLayoutSpec.resolveLayout(
+            widthDp = 300f,
+            heightDp = 110f,
+            fontScale = 1.0f,
+            availableBills = 2
+        )
+        assertEquals(OverviewWidgetTier.NET_BALANCE_ONLY, compact110.tier)
+        assertTrue(compact110.estimatedContentHeightDp <= 110f)
+
+        // 3) No vertical or horizontal label/amount clipping across 360dp+ phone widths & 1.3x font scale
+        val configs = listOf(
+            Triple(300f, 110f, 1.0f),
+            Triple(300f, 132f, 1.3f),
+            Triple(300f, 315f, 1.0f),
+            Triple(300f, 420f, 1.3f),
+            Triple(300f, 495f, 1.3f),
+            Triple(360f, 495f, 1.3f),
+            Triple(430f, 495f, 1.0f),
+            Triple(430f, 495f, 1.3f)
+        )
+        for ((w, h, fs) in configs) {
+            val layout = OverviewWidgetLayoutSpec.resolveLayout(
+                widthDp = w,
+                heightDp = h,
+                fontScale = fs,
+                availableBills = 2,
+                hasDebt = true,
+                hasGoal = true
+            )
+            assertTrue(
+                "Content height ${layout.estimatedContentHeightDp}dp exceeded ${h}dp at ${w}x${h}@${fs}x",
+                layout.estimatedContentHeightDp <= h + 0.5f
+            )
+            if (layout.tier.showAccountFigures) {
+                val innerW = (w - 2f * layout.outerHorizontalPadDp).coerceAtLeast(180f)
+                val tileTextW = ((innerW - layout.tileRowGapDp) / 2f) - (2f * layout.tileHPadDp)
+                val labelAvailW = (tileTextW - layout.labelIconCircleDp - 4f).coerceAtLeast(56f)
+                val fittedLabelSp = (labelAvailW / ("NET BALANCE".length * 0.58f * fs))
+                    .coerceIn(OverviewWidgetLayoutSpec.METRIC_LABEL_SP, layout.metricLabelSp)
+                val estLabelRowW = layout.labelIconCircleDp + 4f + ("NET BALANCE".length * fittedLabelSp * 0.56f * fs)
+                assertTrue(
+                    "NET BALANCE label+icon (${estLabelRowW}dp) exceeded tile text width (${tileTextW}dp) at ${w}x${h}@${fs}x",
+                    estLabelRowW <= tileTextW + 1.0f
+                )
+            }
+        }
+
+        // 4) Compact Net balance tile shows icon when it fits without shrinking amount, omits it when it would shrink
+        val (showNormal, spNormal) = OverviewWidgetLayoutSpec.resolveCompactNetBalanceIconAndAmountSp(
+            netBalanceText = "$3,200.00",
+            innerWidthDp = 280f,
+            fontScale = 1.0f
+        )
+        assertTrue("Compact Net balance icon should show on standard 4x2 width", showNormal)
+        assertEquals(OverviewWidgetLayoutSpec.COMPACT_NET_BAR_SP, spNormal, 0.01f)
+
+        val (showTight, spTight) = OverviewWidgetLayoutSpec.resolveCompactNetBalanceIconAndAmountSp(
+            netBalanceText = "-$123,456.78",
+            innerWidthDp = 190f,
+            fontScale = 1.3f
+        )
+        assertFalse(
+            "Compact Net balance icon must be omitted when adding it would shrink the amount",
+            showTight
+        )
+        assertEquals(OverviewWidgetLayoutSpec.COMPACT_NET_BAR_SP, spTight, 0.01f)
+    }
 }
+
+

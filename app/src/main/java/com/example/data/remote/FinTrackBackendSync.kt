@@ -19,6 +19,7 @@ import com.example.data.model.SinkingFundMonthlyTransfer
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.FormatUtils
+import com.example.domain.OverviewMonthServerSummary
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -263,6 +264,29 @@ class FinTrackBackendSync internal constructor(
                 }
             }
         }
+
+    suspend fun fetchMonthlyDashboardSummary(
+        month: YearMonth
+    ): Result<OverviewMonthServerSummary> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val dashboard = apiProvider().getDashboard(
+                year = month.year,
+                month = month.monthValue
+            )
+            val summary = dashboard.monthlySummary
+            val income = FinTrackParityParsers.parseDashboardMonthIncome(summary)
+            val expenses = FinTrackParityParsers.parseDashboardMonthSpending(summary)
+            val netFlow = summary?.netFlow?.takeIf { it.isFinite() }
+            val netBalance = FinTrackParityParsers.computeDashboardNetBalance(summary)
+            OverviewMonthServerSummary(
+                month = month,
+                income = income,
+                expenses = expenses,
+                netFlow = netFlow,
+                netBalance = netBalance
+            )
+        }
+    }
 
     // --- Mutations ---
 

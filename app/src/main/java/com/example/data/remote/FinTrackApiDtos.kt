@@ -838,4 +838,15 @@ data class ConfirmReviewRequest(
     val ids: List<String>
 )
 
+// --- Morning Summary Alerts ---
+
+@Serializable
+data class MorningSummaryDto(
+    val date: String = "",
+    val title: String = "",
+    val message: String = "",
+    val priority: String = "default"
+)
+
+
 

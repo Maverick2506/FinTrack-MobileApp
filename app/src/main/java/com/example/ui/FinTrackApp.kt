@@ -123,6 +123,7 @@ import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import com.example.ui.components.MoreMenuSheetContent
 import com.example.ui.components.MoreTileEntry
+import com.example.ui.components.MorningSummaryBottomSheet
 import com.example.ui.components.TransactionEditorDialog
 import com.example.ui.screens.AskFinTrackScreen
 import com.example.ui.screens.BiometricLockScreen
@@ -163,6 +164,7 @@ import com.example.ui.theme.Zinc950
 import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.FinTrackViewModel
 import com.example.widget.WidgetIntents
+import com.example.widget.WidgetSelectionEngine
 import kotlinx.serialization.Serializable
 
 @Serializable data object OverviewRoute
@@ -248,6 +250,11 @@ internal fun NavController.navigateToWidgetDestinationIfReady(destination: Strin
             navigateSecondaryPage(SubscriptionsRoute)
         }
         WidgetIntents.DEST_LEDGER -> navigateTopLevelTab(LedgerRoute)
+        WidgetIntents.DEST_DEBTS -> navigateTopLevelTab(DebtsRoute)
+        WidgetIntents.DEST_SAVINGS -> {
+            navigateTopLevelTab(OverviewRoute)
+            navigateSecondaryPage(SavingsRoute)
+        }
         else -> navigateTopLevelTab(OverviewRoute)
     }
     return true
@@ -262,7 +269,9 @@ fun FinTrackApp(
     launchSharedPaymentText: String? = null,
     onConsumedSharedPaymentText: () -> Unit = {},
     launchWidgetDestination: String? = null,
-    onConsumedWidgetDestination: () -> Unit = {}
+    onConsumedWidgetDestination: () -> Unit = {},
+    launchOpenMorningSummary: Boolean = false,
+    onConsumedOpenMorningSummary: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -270,6 +279,10 @@ fun FinTrackApp(
     val biometricLockState by viewModel.biometricLockState.collectAsStateWithLifecycle()
     val paymentPromptState by viewModel.paymentPromptState.collectAsStateWithLifecycle()
     val widgetHideAmounts by viewModel.widgetHideAmounts.collectAsStateWithLifecycle()
+    val widgetOverviewPreferences by viewModel.widgetOverviewPreferences.collectAsStateWithLifecycle()
+    val morningSummaryEnabled by viewModel.morningSummaryEnabled.collectAsStateWithLifecycle()
+    val morningSummarySheet by viewModel.morningSummarySheet.collectAsStateWithLifecycle()
+    val isLoadingMorningSummary by viewModel.isLoadingMorningSummary.collectAsStateWithLifecycle()
     val notificationAccessEnabled by viewModel.notificationAccessEnabled.collectAsStateWithLifecycle()
     val pendingEditSeriesConfirm by viewModel.pendingEditSeriesConfirm.collectAsStateWithLifecycle()
     val pendingPayFromFundConfirm by viewModel.pendingPayFromFundConfirm.collectAsStateWithLifecycle()
@@ -412,6 +425,13 @@ fun FinTrackApp(
         }
     }
 
+    LaunchedEffect(launchOpenMorningSummary) {
+        if (!launchOpenMorningSummary) return@LaunchedEffect
+        onConsumedOpenMorningSummary()
+        showMoreSheet = false
+        viewModel.openStoredMorningSummarySheet()
+    }
+
     LaunchedEffect(showTxDialog) {
         if (showTxDialog) {
             viewModel.loadPayeesIfNeeded()
@@ -450,6 +470,7 @@ fun FinTrackApp(
         if (showMoreSheet) {
             viewModel.refreshNotificationAccessStatus()
             viewModel.refreshWidgetHideAmountsStatus()
+            viewModel.refreshMorningSummaryStatus()
             if (connectionState.authMode == AuthMode.CONNECTED) {
                 viewModel.refreshSettingsParity()
             }
@@ -1071,6 +1092,38 @@ fun FinTrackApp(
                     widgetHideAmounts = widgetHideAmounts,
                     onToggleWidgetHideAmounts = { enabled ->
                         viewModel.setWidgetHideAmounts(enabled)
+                    },
+                    widgetOverviewPreferences = widgetOverviewPreferences,
+                    widgetBillOptions = remember(uiState.snapshot, widgetOverviewPreferences) {
+                        WidgetSelectionEngine.availableBillOptions(
+                            snapshot = uiState.snapshot,
+                            pickedBillKeys = widgetOverviewPreferences.pickedBillKeys
+                        )
+                    },
+                    widgetDebtOptions = remember(uiState.snapshot.debts) {
+                        WidgetSelectionEngine.availableDebtOptions(uiState.snapshot)
+                    },
+                    widgetGoalOptions = remember(uiState.snapshot.savingsGoals) {
+                        WidgetSelectionEngine.availableGoalOptions(uiState.snapshot)
+                    },
+                    onUpdateWidgetOverviewPreferences = { prefs ->
+                        viewModel.updateWidgetOverviewPreferences(prefs)
+                    },
+                    morningSummaryEnabled = morningSummaryEnabled,
+                    isLoadingMorningSummary = isLoadingMorningSummary,
+                    onToggleMorningSummary = { enabled ->
+                        if (enabled && !uiState.hasNotificationPermission) {
+                            requestNotificationPermission()
+                        }
+                        viewModel.setMorningSummaryEnabled(enabled)
+                    },
+                    onShowTodaysMorningSummary = {
+                        viewModel.fetchAndShowTodaysMorningSummary(
+                            onOpened = {
+                                showMoreSheet = false
+                                openMoreToSettings = false
+                            }
+                        )
                     }
                 )
             }
@@ -1233,6 +1286,13 @@ fun FinTrackApp(
                         Text("Cancel", color = Zinc400)
                     }
                 }
+            )
+        }
+
+        morningSummarySheet?.let { summary ->
+            MorningSummaryBottomSheet(
+                summary = summary,
+                onDismiss = { viewModel.dismissMorningSummarySheet() }
             )
         }
     }

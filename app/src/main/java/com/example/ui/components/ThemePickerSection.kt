@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,17 +20,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.AppThemePreset
+import com.example.domain.SettingsStatus
+import com.example.domain.SettingsStatusSummary
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldBorder
 import com.example.ui.theme.EmeraldSurface
@@ -37,7 +41,6 @@ import com.example.ui.theme.FinTrackPalettes
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.Zinc100
 import com.example.ui.theme.Zinc400
-import com.example.ui.theme.Zinc500
 import com.example.ui.theme.Zinc850
 import com.example.ui.theme.Zinc900
 import com.example.ui.theme.Zinc950
@@ -46,39 +49,30 @@ import com.example.ui.theme.Zinc950
 fun ThemePickerSection(
     selectedTheme: AppThemePreset,
     onSelectTheme: (AppThemePreset) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    expanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {},
+    status: SettingsStatusSummary = SettingsStatus.theme(selectedTheme.displayName)
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    SettingsGroup(
+        title = stringResource(R.string.settings_theme_title),
+        status = status.text,
+        modifier = modifier,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
+        contentPadding = PaddingValues(10.dp)
     ) {
-        Text(
-            text = "Appearance & themes",
-            style = MaterialTheme.typography.titleSmall,
-            color = Zinc400,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(16.dp)),
-            color = Zinc900,
-            shape = RoundedCornerShape(16.dp)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                AppThemePreset.entries.forEach { preset ->
-                    ThemePresetRow(
-                        preset = preset,
-                        selected = preset == selectedTheme,
-                        onClick = { onSelectTheme(preset) }
-                    )
-                }
+            AppThemePreset.entries.forEach { preset ->
+                ThemePresetRow(
+                    preset = preset,
+                    selected = preset == selectedTheme,
+                    onClick = { onSelectTheme(preset) }
+                )
             }
         }
     }
@@ -164,8 +158,7 @@ private fun ThemePresetRow(
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = Zinc100,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Text(
                     text = if (preset.isLight) "Light" else "Dark",

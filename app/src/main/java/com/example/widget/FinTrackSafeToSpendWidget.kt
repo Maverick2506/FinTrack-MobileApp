@@ -35,7 +35,6 @@ import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.semantics.contentDescription
 import androidx.glance.semantics.semantics
-import androidx.glance.text.FontFamily
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -72,11 +71,7 @@ class FinTrackSafeToSpendWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
-private val SafeTextPrimary = ColorProvider(Color(0xFFF4F4F5))
-private val SafeTextSecondary = ColorProvider(Color(0xFFA1A1AA))
 private val SafeTextDark = ColorProvider(Color(0xFF09090B))
-private val SafeEmerald = ColorProvider(Color(0xFF34D399))
-private val SafeRose = ColorProvider(Color(0xFFFB7185))
 
 @Composable
 private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation) {
@@ -120,7 +115,7 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
                 Text(
                     text = presentation.statusMessage.orEmpty(),
                     style = TextStyle(
-                        color = SafeTextPrimary,
+                        color = WidgetTextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -129,7 +124,7 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
             return@Column
         }
 
-        // Vertically centre the hero group in the space above the Add button
+        // Single-card layout: hero group sits directly on the widget background above the Add button
         Box(
             modifier = GlanceModifier
                 .fillMaxWidth()
@@ -137,28 +132,26 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
             contentAlignment = Alignment.CenterStart
         ) {
             Column(modifier = GlanceModifier.fillMaxWidth()) {
-                Text(
-                    text = "Safe to spend",
-                    style = TextStyle(
-                        color = SafeTextSecondary,
-                        fontSize = metrics.labelSp.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    maxLines = 1
+                WidgetLabelWithIcon(
+                    label = "SAFE TO SPEND",
+                    iconRes = R.drawable.ic_widget_wallet,
+                    circleBgRes = widgetSafeToSpendCircleRes(presentation.safeToSpendTone),
+                    iconTint = widgetSafeToSpendColor(presentation.safeToSpendTone),
+                    circleSizeDp = metrics.labelIconCircleDp,
+                    iconSizeDp = metrics.labelIconSizeDp,
+                    labelSp = metrics.labelSp
                 )
                 Box(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .padding(top = metrics.innerLineGapDp.dp)
                 ) {
-                    Text(
+                    WidgetSplitAmountText(
                         text = presentation.safeToSpendText,
-                        style = TextStyle(
-                            color = if (presentation.safeToSpendIsLow) SafeRose else SafeTextPrimary,
-                            fontSize = metrics.amountSp.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
+                        majorSp = metrics.amountSp,
+                        majorColor = widgetSafeToSpendColor(presentation.safeToSpendTone),
+                        minorColor = widgetSafeToSpendMinorColor(presentation.safeToSpendTone),
+                        modifier = GlanceModifier.fillMaxWidth()
                     )
                 }
                 Box(
@@ -169,7 +162,7 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
                     Text(
                         text = presentation.untilDateText,
                         style = TextStyle(
-                            color = if (presentation.safeToSpendIsLow) SafeRose else SafeEmerald,
+                            color = WidgetTextSecondary,
                             fontSize = metrics.untilSp.sp,
                             fontWeight = FontWeight.Medium
                         ),
@@ -192,7 +185,7 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
                             Text(
                                 text = metrics.netBalanceLabelText,
                                 style = TextStyle(
-                                    color = SafeTextSecondary,
+                                    color = WidgetTextSecondary,
                                     fontSize = metrics.netBalanceLabelSp.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
@@ -200,14 +193,12 @@ private fun SafeToSpendWidgetContent(presentation: SafeToSpendWidgetPresentation
                                 modifier = GlanceModifier.defaultWeight()
                             )
                             Spacer(modifier = GlanceModifier.width(SafeToSpendWidgetLayoutSpec.NET_ROW_INLINE_GAP_DP.dp))
-                            Text(
+                            WidgetSplitAmountText(
                                 text = presentation.netBalanceText,
-                                style = TextStyle(
-                                    color = if (presentation.netBalanceIsNegative) SafeRose else SafeTextPrimary,
-                                    fontSize = metrics.netBalanceAmountSp.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                                majorSp = metrics.netBalanceAmountSp,
+                                majorColor = if (presentation.netBalanceIsNegative) WidgetRose else WidgetTextPrimary,
+                                minorColor = if (presentation.netBalanceIsNegative) WidgetRoseDim else WidgetTextSecondary,
+                                alignEnd = true
                             )
                         }
                     }

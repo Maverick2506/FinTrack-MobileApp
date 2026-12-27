@@ -52,24 +52,36 @@ import com.example.domain.CashForecast
 import com.example.domain.DepositAllocationEngine
 import com.example.domain.ForecastEngine
 import com.example.domain.FormatUtils
+import com.example.domain.MorningSummarySchedule
+import com.example.domain.OverviewMonth
+import com.example.domain.OverviewMonthMetrics
+import com.example.domain.OverviewMonthServerSummary
 import com.example.domain.PaymentNotificationParser
 import com.example.domain.PaymentParseOutcome
 import com.example.domain.PaymentReminder
 import com.example.domain.QuickAddDraft
+import com.example.domain.UpcomingWindow
 import com.example.notifications.BillReminderNotificationHelper
 import com.example.notifications.BudgetNotificationHelper
+import com.example.notifications.MorningSummaryData
+import com.example.notifications.MorningSummaryNotificationHelper
+import com.example.notifications.MorningSummaryStore
+import com.example.notifications.MorningSummaryWorker
 import com.example.notifications.PaymentNotificationListenerService
 import com.example.notifications.PaymentPromptNotificationHelper
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import com.example.ui.components.PaymentPromptEditorContext
 import com.example.ui.components.TransactionFormSubmission
+import com.example.widget.WidgetOverviewPreferences
 import com.example.widget.WidgetRefreshWorker
 import com.example.widget.WidgetSnapshot
 import com.example.widget.WidgetSnapshotMapper
 import com.example.widget.WidgetSnapshotStore
 import com.example.widget.WidgetStatus
 import com.example.widget.WidgetUpdater
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -83,8 +95,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import retrofit2.HttpException
 import java.time.YearMonth
+import java.time.ZonedDateTime
 import java.util.UUID
 import kotlin.math.max
 
@@ -123,6 +140,8 @@ data class BiometricLockState(
 
 data class FinTrackUiState(
     val selectedMonth: YearMonth = FormatUtils.torontoYearMonth(),
+    val currentTorontoMonth: YearMonth = FormatUtils.torontoYearMonth(),
+    val otherMonthMetrics: OverviewMonthMetrics? = null,
     val snapshot: FinTrackSnapshot = FinTrackSnapshot(),
     val activeTransactions: List<Transaction> = emptyList(),
     val trashedTransactions: List<Transaction> = emptyList(),
@@ -188,14 +207,24 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private val paymentPromptNotifier = PaymentPromptNotificationHelper(application.applicationContext)
     private val paymentPromptCoordinator = PaymentPromptRecordCoordinator()
     private val widgetSnapshotStore = WidgetSnapshotStore.getInstance(application.applicationContext)
+    private val morningSummaryStore = MorningSummaryStore.getInstance(application.applicationContext)
+    private val morningSummaryHelper = MorningSummaryNotificationHelper(application.applicationContext)
     val widgetHideAmounts: StateFlow<Boolean> = widgetSnapshotStore.hideAmounts
+    val widgetOverviewPreferences: StateFlow<WidgetOverviewPreferences> = widgetSnapshotStore.overviewPreferencesFlow
+    val morningSummaryEnabled: StateFlow<Boolean> = morningSummaryStore.enabled
+    private val _morningSummarySheet = MutableStateFlow<MorningSummaryData?>(null)
+    val morningSummarySheet: StateFlow<MorningSummaryData?> = _morningSummarySheet.asStateFlow()
+    private val _isLoadingMorningSummary = MutableStateFlow(false)
+    val isLoadingMorningSummary: StateFlow<Boolean> = _isLoadingMorningSummary.asStateFlow()
     val paymentPromptState: StateFlow<PaymentPromptStoreSnapshot> = paymentPromptStore.state
     private val _notificationAccessEnabled = MutableStateFlow(
         PaymentNotificationListenerService.isNotificationAccessEnabled(application.applicationContext)
     )
     val notificationAccessEnabled: StateFlow<Boolean> = _notificationAccessEnabled.asStateFlow()
 
-    private val _selectedMonth = MutableStateFlow(FormatUtils.torontoYearMonth())
+    private val _currentTorontoMonth = MutableStateFlow(FormatUtils.torontoYearMonth())
+    private val _selectedMonth = MutableStateFlow(_currentTorontoMonth.value)
+    private val _otherMonthServerSummaries = MutableStateFlow<Map<YearMonth, OverviewMonthServerSummary>>(emptyMap())
     private val _dismissedAlertKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _dismissedReminderKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _hasNotificationPermission = MutableStateFlow(notificationHelper.hasNotificationPermission())
@@ -231,6 +260,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     val monthReportState: StateFlow<MonthReportUiState> = _monthReportState.asStateFlow()
 
     private var syncJob: Job? = null
+    private var otherMonthFetchJob: Job? = null
     private var lastBackgroundedAtMs: Long? = null
     private var payeesLoadedForSession: Boolean = false
     private var connectivityManager: ConnectivityManager? = null
@@ -354,9 +384,11 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
         paymentPromptStore.reloadFromDisk()
         widgetSnapshotStore.isHideAmountsEnabled()
+        morningSummaryStore.reloadFromDisk()
         _hasNotificationPermission.value = notificationHelper.hasNotificationPermission()
         _notificationAccessEnabled.value =
             PaymentNotificationListenerService.isNotificationAccessEnabled(getApplication())
+        checkTorontoMonthRollover()
         if (isConnected() && pendingSyncQueue.snapshot().isNotEmpty()) {
             viewModelScope.launch {
                 drainPendingQueueInternal(refreshAfterIfSynced = true)
@@ -438,16 +470,36 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    private data class OverviewMonthState(
+        val selectedMonth: YearMonth,
+        val currentTorontoMonth: YearMonth,
+        val otherMonthSummaries: Map<YearMonth, OverviewMonthServerSummary>
+    )
+
+    private val overviewMonthFlow = combine(
+        _selectedMonth,
+        _currentTorontoMonth,
+        _otherMonthServerSummaries
+    ) { selectedMonth, currentTorontoMonth, otherMonthSummaries ->
+        OverviewMonthState(
+            selectedMonth = selectedMonth,
+            currentTorontoMonth = currentTorontoMonth,
+            otherMonthSummaries = otherMonthSummaries
+        )
+    }
+
     val uiState: StateFlow<FinTrackUiState> = combine(
         repository.snapshot,
-        _selectedMonth,
+        overviewMonthFlow,
         localUiFlagsFlow,
         _serverParityState,
         _connectionState
-    ) { snapshot, month, flags, parity, conn ->
+    ) { snapshot, monthState, flags, parity, conn ->
         computeUiState(
             snapshot = snapshot,
-            month = month,
+            month = monthState.selectedMonth,
+            currentTorontoMonth = monthState.currentTorontoMonth,
+            otherMonthSummaries = monthState.otherMonthSummaries,
             dismissedKeys = flags.dismissedAlerts,
             dismissedReminderKeys = flags.dismissedReminders,
             hasNotificationPermission = flags.hasNotificationPermission,
@@ -462,6 +514,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         initialValue = computeUiState(
             snapshot = repository.snapshot.value,
             month = _selectedMonth.value,
+            currentTorontoMonth = _currentTorontoMonth.value,
+            otherMonthSummaries = _otherMonthServerSummaries.value,
             dismissedKeys = emptySet(),
             dismissedReminderKeys = emptySet(),
             hasNotificationPermission = _hasNotificationPermission.value,
@@ -475,6 +529,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     init {
         billReminderHelper.syncBackgroundSchedule(repository.snapshot.value.settings.billRemindersEnabled)
         registerNetworkCallback()
+        startTorontoMidnightRolloverWatcher()
         viewModelScope.launch {
             repository.snapshot.collect { snap ->
                 evaluateAndDispatchCurrentMonthNotifications(snap)
@@ -483,15 +538,169 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         }
         if (initialMode == AuthMode.CONNECTED) {
             WidgetRefreshWorker.schedulePeriodic(getApplication())
+            if (morningSummaryStore.isEnabled()) {
+                MorningSummaryWorker.schedulePeriodic(getApplication())
+            }
             syncFromBackend(silent = true)
             checkHealthQuietly()
             loadPayeesIfNeeded()
         }
     }
 
+    private fun startTorontoMidnightRolloverWatcher() {
+        viewModelScope.launch {
+            while (isActive) {
+                val delayMs = OverviewMonth.millisUntilNextTorontoMidnight(
+                    ZonedDateTime.now(OverviewMonth.TORONTO_ZONE)
+                )
+                delay(delayMs + 1_000L)
+                checkTorontoMonthRollover()
+            }
+        }
+    }
+
+    internal fun checkTorontoMonthRollover(nowMonth: YearMonth = FormatUtils.torontoYearMonth()) {
+        val previousCurrent = _currentTorontoMonth.value
+        if (nowMonth == previousCurrent) return
+        val updatedSelected = OverviewMonth.resolveMonthRollover(
+            selectedMonth = _selectedMonth.value,
+            previousCurrentMonth = previousCurrent,
+            newCurrentMonth = nowMonth
+        )
+        _currentTorontoMonth.value = nowMonth
+        _selectedMonth.value = updatedSelected
+        invalidateOtherMonthCache(reloadSelected = isConnected() && updatedSelected != nowMonth)
+    }
+
+    private fun ensureSelectedOtherMonthLoaded() {
+        otherMonthFetchJob?.cancel()
+        val targetMonth = _selectedMonth.value
+        if (targetMonth == _currentTorontoMonth.value) return
+        if (!isConnected()) return
+        if (targetMonth in _otherMonthServerSummaries.value) return
+
+        otherMonthFetchJob = viewModelScope.launch {
+            backend.fetchMonthlyDashboardSummary(targetMonth)
+                .onSuccess { summary ->
+                    if (!isConnected()) return@onSuccess
+                    if (!OverviewMonth.shouldApplyServerResponse(targetMonth, _selectedMonth.value)) {
+                        return@onSuccess
+                    }
+                    _otherMonthServerSummaries.update { current ->
+                        current + (targetMonth to summary)
+                    }
+                }
+        }
+    }
+
+    private fun invalidateOtherMonthCache(reloadSelected: Boolean) {
+        otherMonthFetchJob?.cancel()
+        _otherMonthServerSummaries.value = emptyMap()
+        if (reloadSelected && isConnected() && _selectedMonth.value != _currentTorontoMonth.value) {
+            ensureSelectedOtherMonthLoaded()
+        }
+    }
+
+    fun setMorningSummaryEnabled(enabled: Boolean) {
+        morningSummaryStore.setEnabled(enabled)
+        if (enabled && isConnected()) {
+            MorningSummaryWorker.schedulePeriodic(getApplication())
+        } else if (!enabled) {
+            MorningSummaryWorker.cancel(getApplication())
+        }
+    }
+
+    fun refreshMorningSummaryStatus() {
+        morningSummaryStore.reloadFromDisk()
+    }
+
+    fun openStoredMorningSummarySheet() {
+        morningSummaryStore.reloadFromDisk()
+        val stored = morningSummaryStore.getLatestSummary()
+        if (stored != null) {
+            _morningSummarySheet.value = stored
+        }
+    }
+
+    fun dismissMorningSummarySheet() {
+        _morningSummarySheet.value = null
+    }
+
+    fun fetchAndShowTodaysMorningSummary(onOpened: () -> Unit = {}) {
+        if (_isLoadingMorningSummary.value) return
+        if (!isConnected()) {
+            notify("Sign in to view today's summary")
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingMorningSummary.value = true
+            try {
+                val response = withContext(Dispatchers.IO) {
+                    remoteClient.service().getMorningSummary()
+                }
+                when (response.code()) {
+                    200 -> {
+                        val body = response.body()
+                        if (body != null && (body.title.isNotBlank() || body.message.isNotBlank())) {
+                            _morningSummarySheet.value = MorningSummaryData(
+                                date = body.date.trim().ifEmpty { FormatUtils.torontoToday().toString() },
+                                title = body.title.trim().ifEmpty { "Your morning summary" },
+                                message = body.message,
+                                priority = body.priority.trim().ifEmpty { "default" }
+                            )
+                            onOpened()
+                        } else {
+                            notify("Nothing to report today")
+                        }
+                    }
+                    204 -> notify("Nothing to report today")
+                    401 -> Unit // FinTrackRemoteClient triggers handleSessionExpired
+                    else -> notify(backend.formatError(HttpException(response)))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                notify(backend.formatError(err))
+            } finally {
+                _isLoadingMorningSummary.value = false
+            }
+        }
+    }
+
+    private fun clearMorningSummarySessionState() {
+        MorningSummaryWorker.cancel(getApplication())
+        morningSummaryStore.clear()
+        morningSummaryHelper.cancelNotification()
+        _morningSummarySheet.value = null
+    }
+
     fun setWidgetHideAmounts(enabled: Boolean) {
         widgetSnapshotStore.setHideAmountsEnabled(enabled)
         viewModelScope.launch {
+            WidgetUpdater.updateAllWidgets(getApplication())
+        }
+    }
+
+    fun updateWidgetOverviewPreferences(preferences: WidgetOverviewPreferences) {
+        val normalized = preferences.normalized()
+        widgetSnapshotStore.saveOverviewPreferences(normalized)
+        viewModelScope.launch {
+            if (isConnected()) {
+                val previousWidgetSnapshot = widgetSnapshotStore.readSnapshot()
+                if (previousWidgetSnapshot.status == WidgetStatus.READY) {
+                    val snap = repository.snapshot.value
+                    val updatedSnapshot = WidgetSnapshotMapper.fromSnapshot(
+                        snapshot = snap,
+                        serverForecast = _serverParityState.value.serverForecast,
+                        updatedAtEpochMillis = previousWidgetSnapshot.updatedAtEpochMillis
+                            ?.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        checkingAvailable = snap.hasDashboardChecking,
+                        previousSnapshot = previousWidgetSnapshot,
+                        overviewPreferences = normalized
+                    )
+                    widgetSnapshotStore.saveSnapshot(updatedSnapshot)
+                }
+            }
             WidgetUpdater.updateAllWidgets(getApplication())
         }
     }
@@ -506,12 +715,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         if (!isConnected()) return
         val snap = repository.snapshot.value
         val previousWidgetSnapshot = widgetSnapshotStore.readSnapshot()
+        val overviewPrefs = widgetSnapshotStore.readOverviewPreferences()
         val widgetSnapshot = WidgetSnapshotMapper.fromSnapshot(
             snapshot = snap,
             serverForecast = _serverParityState.value.serverForecast,
             updatedAtEpochMillis = updatedAtMillis,
             checkingAvailable = snap.hasDashboardChecking,
-            previousSnapshot = previousWidgetSnapshot
+            previousSnapshot = previousWidgetSnapshot,
+            overviewPreferences = overviewPrefs
         )
         widgetSnapshotStore.saveSnapshot(widgetSnapshot)
         WidgetUpdater.updateAllWidgets(getApplication())
@@ -571,8 +782,13 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             creditCards = snapshot.creditCards,
             leadDays = snapshot.settings.billReminderLeadDays
         )
-        billReminderHelper.notifyUpcomingReminders(
+        val remindersToNotify = MorningSummarySchedule.filterBillReminderNotifications(
             reminders = reminders,
+            morningSummaryEnabled = morningSummaryStore.isEnabled(),
+            isSignedIn = isConnected()
+        )
+        billReminderHelper.notifyUpcomingReminders(
+            reminders = remindersToNotify,
             enabled = snapshot.settings.billRemindersEnabled
         )
     }
@@ -626,6 +842,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             repository.updateBudgetNotificationsEnabled(true)
             repository.updateBillRemindersEnabled(true)
             billReminderHelper.syncBackgroundSchedule(true)
+            if (morningSummaryStore.isEnabled() && isConnected()) {
+                MorningSummaryWorker.schedulePeriodic(getApplication())
+            }
             val snap = repository.snapshot.value
             evaluateAndDispatchCurrentMonthNotifications(snap)
             evaluateAndDispatchBillReminders(snap)
@@ -640,8 +859,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     private fun handleSessionExpired() {
         payeesLoadedForSession = false
+        invalidateOtherMonthCache(reloadSelected = false)
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
+        clearMorningSummarySessionState()
         widgetSnapshotStore.saveSnapshot(WidgetSnapshot(status = WidgetStatus.SESSION_EXPIRED))
         WidgetRefreshWorker.cancelAll(getApplication())
         viewModelScope.launch {
@@ -741,6 +962,9 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     WidgetRefreshWorker.schedulePeriodic(getApplication())
+                    if (morningSummaryStore.isEnabled()) {
+                        MorningSummaryWorker.schedulePeriodic(getApplication())
+                    }
                     checkHealthQuietly()
                     loadPayeesIfNeeded()
                     syncFromBackend(silent = false)
@@ -758,6 +982,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun continueOffline() {
         backend.setOfflineMode(true)
+        invalidateOtherMonthCache(reloadSelected = false)
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
         _connectionState.update {
@@ -786,12 +1011,14 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         clearPendingQueueOnSignOut()
         payeesLoadedForSession = false
         backend.signOutLocal()
+        clearMorningSummarySessionState()
         widgetSnapshotStore.clearSnapshot()
         WidgetRefreshWorker.cancelAll(getApplication())
         viewModelScope.launch {
             WidgetUpdater.updateAllWidgets(getApplication())
         }
         _advisorState.value = AdvisorUiState()
+        invalidateOtherMonthCache(reloadSelected = false)
         _serverParityState.value = ServerParityState()
         _monthReportState.value = MonthReportUiState()
         _connectionState.update {
@@ -811,10 +1038,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess {
                     clearPendingQueueOnSignOut()
                     payeesLoadedForSession = false
+                    clearMorningSummarySessionState()
                     widgetSnapshotStore.clearSnapshot()
                     WidgetRefreshWorker.cancelAll(getApplication())
                     WidgetUpdater.updateAllWidgets(getApplication())
                     _advisorState.value = AdvisorUiState()
+                    invalidateOtherMonthCache(reloadSelected = false)
                     _serverParityState.value = ServerParityState()
                     _monthReportState.value = MonthReportUiState()
                     _connectionState.update {
@@ -854,6 +1083,7 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         updateWidgetsOnFinish: Boolean = true
     ) {
         if (!isConnected()) return
+        invalidateOtherMonthCache(reloadSelected = true)
         val snap = repository.snapshot.value
         coroutineScope {
             val forecastDef = async {
@@ -1154,6 +1384,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private fun computeUiState(
         snapshot: FinTrackSnapshot,
         month: YearMonth,
+        currentTorontoMonth: YearMonth,
+        otherMonthSummaries: Map<YearMonth, OverviewMonthServerSummary>,
         dismissedKeys: Set<String>,
         dismissedReminderKeys: Set<String>,
         hasNotificationPermission: Boolean,
@@ -1172,9 +1404,22 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val monthIncome = monthTx.filter { it.type == TransactionType.INCOME && !it.isAdjustment() }.sumOf { it.amount }
         val monthExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() }.sumOf { it.amount }
 
-        val upcomingBills = monthTx
-            .filter { !it.isPaid && it.type == TransactionType.EXPENSE && !it.isAdjustment() }
-            .sortedBy { it.date }
+        val forecast = if (isSignedIn && parity.serverForecast != null) {
+            parity.serverForecast
+        } else {
+            ForecastEngine.compute(snapshot.settings, activeTx).copy(
+                isServerForecast = false,
+                isLocalFallbackWhileSignedIn = isSignedIn && parity.forecastFallbackActive
+            )
+        }
+
+        val today = FormatUtils.torontoToday()
+        val upcomingBills = UpcomingWindow.selectOverviewUpcomingBills(
+            activeTransactions = activeTx,
+            selectedMonth = month,
+            today = today,
+            nextPaydayIso = forecast.nextPayday
+        )
 
         val recurringExpenses = activeTx
             .filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() && it.recurrence != Recurrence.NONE }
@@ -1220,15 +1465,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val totalCards = snapshot.creditCards.sumOf { max(0.0, it.currentBalance) }
         val netWorth = checking + totalSavings + totalInvestments - totalDebt - totalCards
 
-        val forecast = if (isSignedIn && parity.serverForecast != null) {
-            parity.serverForecast
-        } else {
-            ForecastEngine.compute(snapshot.settings, activeTx).copy(
-                isServerForecast = false,
-                isLocalFallbackWhileSignedIn = isSignedIn && parity.forecastFallbackActive
-            )
-        }
-
         val threshold = snapshot.settings.budgetWarningThresholdPercent
         val budgetAlerts = BudgetAlertEngine.evaluate(
             transactions = activeTx,
@@ -1255,14 +1491,25 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val visiblePendingQueue = if (isSignedIn) pendingQueue else emptyList()
         val pendingTxIds = visiblePendingQueue.mapNotNull { it.localTransactionId }.toSet()
 
-        val currentTorontoMonthKey = FormatUtils.torontoYearMonth().toString()
+        val currentTorontoMonthKey = currentTorontoMonth.toString()
         val summaryMatchesCurrentMonth =
             isSignedIn &&
                 snapshot.dashboardMonthSummaryMonth != null &&
                 snapshot.dashboardMonthSummaryMonth == currentTorontoMonthKey
+        val otherMonthMetrics = if (month != currentTorontoMonth) {
+            OverviewMonth.resolveOtherMonthMetrics(
+                selectedMonth = month,
+                cachedServerSummaries = if (isSignedIn) otherMonthSummaries else emptyMap(),
+                transactions = activeTx
+            )
+        } else {
+            null
+        }
 
         return FinTrackUiState(
             selectedMonth = month,
+            currentTorontoMonth = currentTorontoMonth,
+            otherMonthMetrics = otherMonthMetrics,
             snapshot = snapshot,
             activeTransactions = activeTx,
             trashedTransactions = trashedTx,
@@ -1353,9 +1600,22 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         if (message.isNotBlank()) notify(message)
     }
 
-    fun prevMonth() { _selectedMonth.value = _selectedMonth.value.minusMonths(1) }
-    fun nextMonth() { _selectedMonth.value = _selectedMonth.value.plusMonths(1) }
-    fun resetToCurrentMonth() { _selectedMonth.value = FormatUtils.torontoYearMonth() }
+    fun prevMonth() {
+        _selectedMonth.value = _selectedMonth.value.minusMonths(1)
+        ensureSelectedOtherMonthLoaded()
+    }
+
+    fun nextMonth() {
+        _selectedMonth.value = _selectedMonth.value.plusMonths(1)
+        ensureSelectedOtherMonthLoaded()
+    }
+
+    fun resetToCurrentMonth() {
+        val nowMonth = FormatUtils.torontoYearMonth()
+        _currentTorontoMonth.value = nowMonth
+        _selectedMonth.value = nowMonth
+        otherMonthFetchJob?.cancel()
+    }
 
     // --- Transactions ---
 

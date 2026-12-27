@@ -59,17 +59,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ObservedAppRecord
 import com.example.data.model.AppThemePreset
+import com.example.data.model.Debt
+import com.example.data.model.SavingsGoal
 import com.example.data.remote.AiUsageStatus
 import com.example.domain.FormatUtils
+import com.example.domain.SettingsSectionId
+import com.example.domain.SettingsStatus
+import com.example.domain.SettingsStatusSummary
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.EmeraldSurface
 import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassBorderStrong
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Zinc100
@@ -83,6 +88,8 @@ import com.example.ui.theme.Zinc950
 import com.example.ui.viewmodel.AuthMode
 import com.example.ui.viewmodel.BackendConnectionState
 import com.example.ui.viewmodel.BiometricLockState
+import com.example.widget.WidgetBillOption
+import com.example.widget.WidgetOverviewPreferences
 
 data class MoreTileEntry(
     val route: Any,
@@ -144,24 +151,118 @@ fun MoreMenuSheetContent(
     onSendTestPaymentPrompt: () -> Unit = {},
     onPastePaymentAlert: (String) -> Unit = {},
     widgetHideAmounts: Boolean = false,
-    onToggleWidgetHideAmounts: (Boolean) -> Unit = {}
+    onToggleWidgetHideAmounts: (Boolean) -> Unit = {},
+    widgetOverviewPreferences: WidgetOverviewPreferences = WidgetOverviewPreferences(),
+    widgetBillOptions: List<WidgetBillOption> = emptyList(),
+    widgetDebtOptions: List<Debt> = emptyList(),
+    widgetGoalOptions: List<SavingsGoal> = emptyList(),
+    onUpdateWidgetOverviewPreferences: (WidgetOverviewPreferences) -> Unit = {},
+    morningSummaryEnabled: Boolean = true,
+    isLoadingMorningSummary: Boolean = false,
+    onToggleMorningSummary: (Boolean) -> Unit = {},
+    onShowTodaysMorningSummary: () -> Unit = {}
 ) {
     var activeTab by remember(initialTabSettings) {
         mutableStateOf(if (initialTabSettings) MoreSheetTab.SETTINGS else MoreSheetTab.MENU)
     }
     var showBufferDialog by remember { mutableStateOf(false) }
+    val menuScrollState = rememberScrollState()
+    val settingsScrollState = rememberScrollState()
     val isConnected = connectionState.authMode == AuthMode.CONNECTED
+
+    val payTitleOptions = remember(payTitle, payIncomeNames) {
+        val map = LinkedHashMap<String, Pair<String, String>>()
+        payIncomeNames.forEach { (value, label) ->
+            val trimmedValue = value.trim()
+            if (trimmedValue.isNotEmpty()) {
+                val trimmedLabel = label.trim().ifEmpty { trimmedValue }
+                map.putIfAbsent(trimmedValue.lowercase(), trimmedValue to trimmedLabel)
+            }
+        }
+        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() }
+        if (current != null) {
+            map.putIfAbsent(current.lowercase(), current to current)
+        }
+        map.values.toList()
+    }
+    val selectedPayLabel = remember(payTitle, payTitleOptions) {
+        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
+        payTitleOptions.firstOrNull { (value, _) -> value.equals(current, ignoreCase = true) }?.second ?: current
+    }
+
+    val paymentPromptsStatus = SettingsStatus.paymentPrompts(
+        enabled = paymentPromptsEnabled,
+        notificationAccessEnabled = notificationAccessEnabled,
+        hasNotificationPermission = hasNotificationPermission,
+        enabledAppCount = paymentPromptPackages.size,
+        pendingCount = pendingPaymentPromptCount
+    )
+    val forecastAndPayStatus = SettingsStatus.forecastAndPay(
+        forecastBuffer = forecastBuffer,
+        selectedPayLabel = selectedPayLabel
+    )
+    val widgetStatus = SettingsStatus.widget(hideAmounts = widgetHideAmounts)
+    val appLockStatus = SettingsStatus.appLock(
+        enabled = biometricLockState.isEnabled,
+        availability = biometricLockState.availability.toAppLockAvailability(),
+        relockTimeoutSeconds = biometricLockState.relockTimeoutSeconds
+    )
+    val themeStatus = SettingsStatus.theme(selectedTheme.displayName)
+    val aiUsageStatus = SettingsStatus.aiUsage(
+        used = aiUsage?.used,
+        limit = aiUsage?.limit,
+        remaining = aiUsage?.remaining
+    )
+    val accountAndSyncStatus = SettingsStatus.accountAndSync(
+        isConnected = isConnected,
+        isOfflineMode = connectionState.authMode == AuthMode.OFFLINE_LOCAL,
+        isSyncing = connectionState.isSyncing,
+        syncError = connectionState.syncError,
+        authError = connectionState.authError
+    )
+
+    // Initialized once per sheet open; preserved across Menu <-> Settings tab switches.
+    var expandedSections by remember {
+        mutableStateOf(
+            SettingsStatus.defaultExpandedSections(
+                paymentPromptsStatus = paymentPromptsStatus,
+                appLockStatus = appLockStatus,
+                accountAndSyncStatus = accountAndSyncStatus
+            )
+        )
+    }
+
+    LaunchedEffect(paymentPromptsStatus.isWarning) {
+        if (paymentPromptsStatus.isWarning) {
+            expandedSections = expandedSections + SettingsSectionId.PAYMENT_PROMPTS
+        }
+    }
+    LaunchedEffect(appLockStatus.isWarning) {
+        if (appLockStatus.isWarning) {
+            expandedSections = expandedSections + SettingsSectionId.APP_LOCK
+        }
+    }
+    LaunchedEffect(accountAndSyncStatus.isWarning) {
+        if (accountAndSyncStatus.isWarning) {
+            expandedSections = expandedSections + SettingsSectionId.ACCOUNT_AND_SYNC
+        }
+    }
+
+    fun toggleSection(section: SettingsSectionId) {
+        expandedSections = if (section in expandedSections) {
+            expandedSections - section
+        } else {
+            expandedSections + section
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp)
-            .navigationBarsPadding()
-            .padding(bottom = 20.dp),
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Clean capsule 2-tab pill switcher (Menu vs Settings)
+        // Pinned capsule 2-tab pill switcher (Menu vs Settings) outside verticalScroll so taps are never lost
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,10 +310,20 @@ fun MoreMenuSheetContent(
         AnimatedContent(
             targetState = activeTab,
             transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
             label = "more_sheet_tab_content"
         ) { tab ->
             if (tab == MoreSheetTab.MENU) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(menuScrollState)
+                        .navigationBarsPadding()
+                        .padding(bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(
                         text = "Plan & track",
                         style = MaterialTheme.typography.titleSmall,
@@ -236,25 +347,23 @@ fun MoreMenuSheetContent(
                     )
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    ThemePickerSection(
-                        selectedTheme = selectedTheme,
-                        onSelectTheme = onSelectTheme
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(settingsScrollState)
+                        .navigationBarsPadding()
+                        .padding(bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // 1. Morning summary (no fold, no chevron)
+                    MorningSummarySettingsSection(
+                        enabled = morningSummaryEnabled,
+                        isLoading = isLoadingMorningSummary,
+                        onToggleEnabled = onToggleMorningSummary,
+                        onShowTodaysSummary = onShowTodaysMorningSummary
                     )
 
-                    AppSecuritySection(
-                        lockState = biometricLockState,
-                        onToggleBiometricLock = onToggleBiometricLock,
-                        onSelectRelockTimeout = onSelectRelockTimeout,
-                        onLockNow = onLockNow,
-                        onOpenDeviceSecuritySettings = onOpenDeviceSecuritySettings
-                    )
-
-                    WidgetPrivacySettingsSection(
-                        hideAmounts = widgetHideAmounts,
-                        onToggleHideAmounts = onToggleWidgetHideAmounts
-                    )
-
+                    // 2. Payment prompts
                     PaymentPromptsSettingsSection(
                         enabled = paymentPromptsEnabled,
                         notificationAccessEnabled = notificationAccessEnabled,
@@ -270,38 +379,82 @@ fun MoreMenuSheetContent(
                         onAddPackage = onAddPaymentPromptPackage,
                         onClearDisabledObservedApps = onClearDisabledObservedPaymentPromptApps,
                         onSendTestPrompt = onSendTestPaymentPrompt,
-                        onPastePaymentAlert = onPastePaymentAlert
+                        onPastePaymentAlert = onPastePaymentAlert,
+                        expanded = SettingsSectionId.PAYMENT_PROMPTS in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.PAYMENT_PROMPTS) },
+                        status = paymentPromptsStatus
                     )
 
+                    // 3. Forecast and pay (only when connected)
                     if (isConnected) {
-                        Text(
-                            text = "Forecast & account",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Zinc400,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                        ServerParitySettingsPanel(
+                        ForecastAndPaySettingsGroup(
+                            status = forecastAndPayStatus,
+                            expanded = SettingsSectionId.FORECAST_AND_PAY in expandedSections,
+                            onToggleExpanded = { toggleSection(SettingsSectionId.FORECAST_AND_PAY) },
                             forecastBuffer = forecastBuffer,
                             forecastEstimateIncome = forecastEstimateIncome,
                             debtInterestEnabled = debtInterestEnabled,
-                            aiUsage = aiUsage,
                             payTitle = payTitle,
-                            payIncomeNames = payIncomeNames,
+                            payTitleOptions = payTitleOptions,
+                            selectedPayLabel = selectedPayLabel,
                             onEditForecastBuffer = { showBufferDialog = true },
                             onToggleForecastEstimateIncome = onToggleForecastEstimateIncome,
                             onToggleDebtInterest = onToggleDebtInterest,
-                            onSelectPayTitle = onSelectPayTitle,
+                            onSelectPayTitle = onSelectPayTitle
+                        )
+                    }
+
+                    // 4. Widget
+                    WidgetSettingsSection(
+                        hideAmounts = widgetHideAmounts,
+                        onToggleHideAmounts = onToggleWidgetHideAmounts,
+                        overviewPreferences = widgetOverviewPreferences,
+                        billOptions = widgetBillOptions,
+                        debtOptions = widgetDebtOptions,
+                        goalOptions = widgetGoalOptions,
+                        onUpdateOverviewPreferences = onUpdateWidgetOverviewPreferences,
+                        expanded = SettingsSectionId.WIDGET in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.WIDGET) },
+                        status = widgetStatus
+                    )
+
+                    // 5. App lock
+                    AppSecuritySection(
+                        lockState = biometricLockState,
+                        onToggleBiometricLock = onToggleBiometricLock,
+                        onSelectRelockTimeout = onSelectRelockTimeout,
+                        onLockNow = onLockNow,
+                        onOpenDeviceSecuritySettings = onOpenDeviceSecuritySettings,
+                        expanded = SettingsSectionId.APP_LOCK in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.APP_LOCK) },
+                        status = appLockStatus
+                    )
+
+                    // 6. Theme
+                    ThemePickerSection(
+                        selectedTheme = selectedTheme,
+                        onSelectTheme = onSelectTheme,
+                        expanded = SettingsSectionId.THEME in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.THEME) },
+                        status = themeStatus
+                    )
+
+                    // 7. AI usage (only when connected)
+                    if (isConnected) {
+                        AiUsageSettingsGroup(
+                            status = aiUsageStatus,
+                            expanded = SettingsSectionId.AI_USAGE in expandedSections,
+                            onToggleExpanded = { toggleSection(SettingsSectionId.AI_USAGE) },
+                            aiUsage = aiUsage,
                             onSaveAiDailyCap = onSaveAiDailyCap
                         )
                     }
 
-                    Text(
-                        text = "Backend sync",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Zinc400,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                    BackendConnectionPanel(
+                    // 8. Account and sync
+                    AccountAndSyncSettingsGroup(
+                        status = accountAndSyncStatus,
+                        expanded = SettingsSectionId.ACCOUNT_AND_SYNC in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.ACCOUNT_AND_SYNC) },
                         connectionState = connectionState,
                         onSyncNow = onSyncNow,
                         onSignOut = onSignOut,
@@ -328,75 +481,209 @@ fun MoreMenuSheetContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WidgetPrivacySettingsSection(
-    hideAmounts: Boolean,
-    onToggleHideAmounts: (Boolean) -> Unit
+private fun ForecastAndPaySettingsGroup(
+    status: SettingsStatusSummary,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    forecastBuffer: Double,
+    forecastEstimateIncome: Boolean,
+    debtInterestEnabled: Boolean,
+    payTitle: String?,
+    payTitleOptions: List<Pair<String, String>>,
+    selectedPayLabel: String?,
+    onEditForecastBuffer: () -> Unit,
+    onToggleForecastEstimateIncome: (Boolean) -> Unit,
+    onToggleDebtInterest: (Boolean) -> Unit,
+    onSelectPayTitle: (String?) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Home screen widgets",
-            style = MaterialTheme.typography.titleSmall,
-            color = Zinc400,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(14.dp)),
-            color = Zinc900,
-            shape = RoundedCornerShape(14.dp)
+    SettingsGroup(
+        title = stringResource(R.string.settings_forecast_and_pay_title),
+        status = status.text,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded
+    ) {
+        // Forecast buffer
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Forecast buffer",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = "Current cushion: ${FormatUtils.formatCurrency(forecastBuffer)}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                    color = Emerald400
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onEditForecastBuffer() }
+                    .testTag("settings_forecast_buffer_button"),
+                color = Zinc850,
+                shape = RoundedCornerShape(999.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = "Edit forecast buffer",
+                        tint = Emerald400,
+                        modifier = Modifier.size(15.dp)
+                    )
                     Text(
-                        text = stringResource(R.string.settings_widget_hide_amounts_title),
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelLarge,
                         color = Zinc100
                     )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = stringResource(R.string.settings_widget_hide_amounts_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400
+                }
+            }
+        }
+
+        HorizontalDivider(color = GlassBorder)
+
+        // Estimate my income in the forecast switch
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Estimate my income in the forecast",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = "Project upcoming paycheques automatically in Safe to Spend.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = forecastEstimateIncome,
+                onCheckedChange = onToggleForecastEstimateIncome,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Zinc950,
+                    checkedTrackColor = Emerald400,
+                    uncheckedThumbColor = Zinc400,
+                    uncheckedTrackColor = Zinc800
+                ),
+                modifier = Modifier.testTag("settings_estimate_income_switch")
+            )
+        }
+
+        HorizontalDivider(color = GlassBorder)
+
+        // Debt interest tracking switch
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Debt interest tracking",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = "Include monthly APR interest accrual on active debts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = debtInterestEnabled,
+                onCheckedChange = onToggleDebtInterest,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Zinc950,
+                    checkedTrackColor = Emerald400,
+                    uncheckedThumbColor = Zinc400,
+                    uncheckedTrackColor = Zinc800
+                ),
+                modifier = Modifier.testTag("settings_debt_interest_switch")
+            )
+        }
+
+        HorizontalDivider(color = GlassBorder)
+
+        // Which income is your pay
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_pay_title_section"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Which income is your pay",
+                style = MaterialTheme.typography.titleSmall,
+                color = Zinc100
+            )
+            Text(
+                text = if (selectedPayLabel.isNullOrBlank()) {
+                    "Currently: Detect automatically"
+                } else {
+                    "Currently: $selectedPayLabel"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = Zinc400
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = payTitle.isNullOrBlank(),
+                    onClick = { onSelectPayTitle(null) },
+                    label = { Text("Detect automatically", style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Emerald400,
+                        selectedLabelColor = Zinc950,
+                        containerColor = Zinc850,
+                        labelColor = Zinc300
+                    ),
+                    modifier = Modifier.testTag("settings_pay_title_auto_chip")
+                )
+                payTitleOptions.forEach { (value, label) ->
+                    FilterChip(
+                        selected = payTitle.equals(value, ignoreCase = true),
+                        onClick = { onSelectPayTitle(value) },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Emerald400,
+                            selectedLabelColor = Zinc950,
+                            containerColor = Zinc850,
+                            labelColor = Zinc300
+                        )
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = hideAmounts,
-                    onCheckedChange = onToggleHideAmounts,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Zinc950,
-                        checkedTrackColor = Emerald400,
-                        uncheckedThumbColor = Zinc400,
-                        uncheckedTrackColor = Zinc800
-                    ),
-                    modifier = Modifier.testTag("settings_widget_hide_amounts_switch")
-                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ServerParitySettingsPanel(
-    forecastBuffer: Double,
-    forecastEstimateIncome: Boolean,
-    debtInterestEnabled: Boolean,
+private fun AiUsageSettingsGroup(
+    status: SettingsStatusSummary,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     aiUsage: AiUsageStatus?,
-    payTitle: String?,
-    payIncomeNames: List<Pair<String, String>>,
-    onEditForecastBuffer: () -> Unit,
-    onToggleForecastEstimateIncome: (Boolean) -> Unit,
-    onToggleDebtInterest: (Boolean) -> Unit,
-    onSelectPayTitle: (String?) -> Unit,
     onSaveAiDailyCap: (Int) -> Unit
 ) {
     var aiCapText by remember { mutableStateOf(aiUsage?.limit?.toString().orEmpty()) }
@@ -405,301 +692,265 @@ private fun ServerParitySettingsPanel(
     }
     val parsedCap = aiCapText.trim().toIntOrNull()
     val canSaveCap = parsedCap != null && parsedCap >= 0
-    val payTitleOptions = remember(payTitle, payIncomeNames) {
-        val map = LinkedHashMap<String, Pair<String, String>>()
-        payIncomeNames.forEach { (value, label) ->
-            val trimmedValue = value.trim()
-            if (trimmedValue.isNotEmpty()) {
-                val trimmedLabel = label.trim().ifEmpty { trimmedValue }
-                map.putIfAbsent(trimmedValue.lowercase(), trimmedValue to trimmedLabel)
-            }
-        }
-        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() }
-        if (current != null) {
-            map.putIfAbsent(current.lowercase(), current to current)
-        }
-        map.values.toList()
-    }
-    val selectedPayLabel = remember(payTitle, payTitleOptions) {
-        val current = payTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return@remember null
-        payTitleOptions.firstOrNull { (value, _) -> value.equals(current, ignoreCase = true) }?.second ?: current
-    }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, GlassBorder, RoundedCornerShape(14.dp)),
-        color = Zinc900,
-        shape = RoundedCornerShape(14.dp)
+
+    SettingsGroup(
+        title = stringResource(R.string.settings_ai_usage_title),
+        status = status.text,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .testTag("settings_ai_usage_row"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Forecast buffer
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = Emerald400,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
                     Text(
-                        text = "Forecast buffer",
+                        text = "AI usage today",
                         style = MaterialTheme.typography.titleSmall,
                         color = Zinc100
                     )
-                    Text(
-                        text = "Current cushion: ${FormatUtils.formatCurrency(forecastBuffer)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                        color = Emerald400
-                    )
+                    aiUsage?.resetAt?.let { reset ->
+                        Text(
+                            text = "Resets $reset",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Zinc500
+                        )
+                    }
                 }
-                Spacer(Modifier.width(8.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = aiUsage?.formattedShort() ?: "Not loaded yet",
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
+                color = if (aiUsage != null) Emerald400 else Zinc400
+            )
+        }
+
+        HorizontalDivider(color = GlassBorder)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_ai_daily_cap_section"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Daily AI limit",
+                style = MaterialTheme.typography.titleSmall,
+                color = Zinc100
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = aiCapText,
+                    onValueChange = { raw ->
+                        aiCapText = raw.filter { it.isDigit() }
+                    },
+                    label = { Text("Calls per day") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_ai_daily_cap_input")
+                )
                 Surface(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable { onEditForecastBuffer() }
-                        .testTag("settings_forecast_buffer_button"),
+                        .clickable(enabled = canSaveCap) {
+                            parsedCap?.let { onSaveAiDailyCap(it) }
+                        }
+                        .testTag("settings_ai_daily_cap_save_button"),
+                    color = if (canSaveCap) EmeraldSurface else Zinc850,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "Save",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (canSaveCap) Emerald400 else Zinc500,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountAndSyncSettingsGroup(
+    status: SettingsStatusSummary,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    connectionState: BackendConnectionState,
+    onSyncNow: () -> Unit,
+    onSignOut: () -> Unit,
+    onSignOutAllDevices: () -> Unit,
+    onOpenBackendLogin: () -> Unit
+) {
+    val isConnected = connectionState.authMode == AuthMode.CONNECTED
+
+    SettingsGroup(
+        title = stringResource(R.string.settings_account_and_sync_title),
+        status = status.text,
+        isWarning = status.isWarning,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (isConnected) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
+                contentDescription = null,
+                tint = if (isConnected) Emerald400 else Zinc400,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isConnected) "Connected to FinTrack Backend" else "Offline (Local Device Only)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = connectionState.baseUrl.removeSuffix("/"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc400,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (isConnected) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSyncNow() }
+                        .testTag("more_sync_now_button"),
+                    color = EmeraldSurface,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 13.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Sync,
+                            contentDescription = null,
+                            tint = Emerald400,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Sync Now",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Emerald400,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSignOut() }
+                        .testTag("more_sign_out_button"),
                     color = Zinc850,
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(vertical = 13.dp, horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = "Edit forecast buffer",
-                            tint = Emerald400,
-                            modifier = Modifier.size(15.dp)
+                            Icons.AutoMirrored.Outlined.Logout,
+                            contentDescription = null,
+                            tint = Zinc300,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Edit",
+                            "Sign Out",
                             style = MaterialTheme.typography.labelLarge,
-                            color = Zinc100
+                            color = Zinc300,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             }
-
-            HorizontalDivider(color = GlassBorder)
-
-            // Estimate my income in the forecast switch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Estimate my income in the forecast",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Zinc100
-                    )
-                    Text(
-                        text = "Project upcoming paycheques automatically in Safe to Spend.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = forecastEstimateIncome,
-                    onCheckedChange = onToggleForecastEstimateIncome,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Zinc950,
-                        checkedTrackColor = Emerald400,
-                        uncheckedThumbColor = Zinc400,
-                        uncheckedTrackColor = Zinc800
-                    ),
-                    modifier = Modifier.testTag("settings_estimate_income_switch")
-                )
-            }
-
-            HorizontalDivider(color = GlassBorder)
-
-            // Debt interest tracking switch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Debt interest tracking",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Zinc100
-                    )
-                    Text(
-                        text = "Include monthly APR interest accrual on active debts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = debtInterestEnabled,
-                    onCheckedChange = onToggleDebtInterest,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Zinc950,
-                        checkedTrackColor = Emerald400,
-                        uncheckedThumbColor = Zinc400,
-                        uncheckedTrackColor = Zinc800
-                    ),
-                    modifier = Modifier.testTag("settings_debt_interest_switch")
-                )
-            }
-
-            HorizontalDivider(color = GlassBorder)
-
-            // AI usage today (read-only)
-            Row(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("settings_ai_usage_row"),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onSignOutAllDevices() }
+                    .testTag("more_sign_out_all_button"),
+                color = Zinc950,
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = "Sign Out All Devices",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Rose400,
+                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 14.dp)
+                )
+            }
+        } else {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onOpenBackendLogin() }
+                    .testTag("more_connect_backend_button"),
+                color = EmeraldSurface,
+                shape = RoundedCornerShape(999.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
+                        Icons.Outlined.CloudDone,
                         contentDescription = null,
                         tint = Emerald400,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Column {
-                        Text(
-                            text = "AI usage today",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Zinc100
-                        )
-                        aiUsage?.resetAt?.let { reset ->
-                            Text(
-                                text = "Resets $reset",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Zinc500
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = aiUsage?.formattedShort() ?: "Synced on demand",
-                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily),
-                    color = if (aiUsage != null) Emerald400 else Zinc400
-                )
-            }
-
-            HorizontalDivider(color = GlassBorder)
-
-            // Part 4: Which income is your pay
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_pay_title_section"),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Which income is your pay",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Zinc100
-                )
-                Text(
-                    text = if (selectedPayLabel.isNullOrBlank()) {
-                        "Currently: Detect automatically"
-                    } else {
-                        "Currently: $selectedPayLabel"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Zinc400
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    FilterChip(
-                        selected = payTitle.isNullOrBlank(),
-                        onClick = { onSelectPayTitle(null) },
-                        label = { Text("Detect automatically", style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Emerald400,
-                            selectedLabelColor = Zinc950,
-                            containerColor = Zinc850,
-                            labelColor = Zinc300
-                        ),
-                        modifier = Modifier.testTag("settings_pay_title_auto_chip")
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Sign In to FinTrack Backend",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Emerald400,
+                        textAlign = TextAlign.Center
                     )
-                    payTitleOptions.forEach { (value, label) ->
-                        FilterChip(
-                            selected = payTitle.equals(value, ignoreCase = true),
-                            onClick = { onSelectPayTitle(value) },
-                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = Emerald400,
-                                selectedLabelColor = Zinc950,
-                                containerColor = Zinc850,
-                                labelColor = Zinc300
-                            )
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = GlassBorder)
-
-            // Part 4: Daily AI limit
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_ai_daily_cap_section"),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Daily AI limit",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Zinc100
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = aiCapText,
-                        onValueChange = { raw ->
-                            aiCapText = raw.filter { it.isDigit() }
-                        },
-                        label = { Text("Calls per day") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_ai_daily_cap_input")
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(enabled = canSaveCap) {
-                                parsedCap?.let { onSaveAiDailyCap(it) }
-                            }
-                            .testTag("settings_ai_daily_cap_save_button"),
-                        color = if (canSaveCap) EmeraldSurface else Zinc850,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text(
-                            text = "Save",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (canSaveCap) Emerald400 else Zinc500,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                        )
-                    }
                 }
             }
         }
@@ -788,142 +1039,6 @@ private fun MoreMenuTile(
                         .background(EmeraldSurface)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BackendConnectionPanel(
-    connectionState: BackendConnectionState,
-    onSyncNow: () -> Unit,
-    onSignOut: () -> Unit,
-    onSignOutAllDevices: () -> Unit,
-    onOpenBackendLogin: () -> Unit
-) {
-    val isConnected = connectionState.authMode == AuthMode.CONNECTED
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, GlassBorder, RoundedCornerShape(14.dp)),
-        color = Zinc900,
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = if (isConnected) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
-                    contentDescription = null,
-                    tint = if (isConnected) Emerald400 else Zinc400,
-                    modifier = Modifier.size(20.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (isConnected) "Connected to FinTrack Backend" else "Offline (Local Device Only)",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Zinc100
-                    )
-                    Text(
-                        text = connectionState.baseUrl.removeSuffix("/"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc400,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (isConnected) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onSyncNow() }
-                            .testTag("more_sync_now_button"),
-                        color = EmeraldSurface,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 13.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Outlined.Sync, contentDescription = null, tint = Emerald400, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sync Now", style = MaterialTheme.typography.labelLarge, color = Emerald400)
-                        }
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onSignOut() }
-                            .testTag("more_sign_out_button"),
-                        color = Zinc850,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 13.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = Zinc300, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Sign Out", style = MaterialTheme.typography.labelLarge, color = Zinc300)
-                        }
-                    }
-                }
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onSignOutAllDevices() }
-                        .testTag("more_sign_out_all_button"),
-                    color = Zinc950,
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = "Sign Out All Devices",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Rose400,
-                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 14.dp)
-                    )
-                }
-            } else {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onOpenBackendLogin() }
-                        .testTag("more_connect_backend_button"),
-                    color = EmeraldSurface,
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(vertical = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = Emerald400, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sign In to FinTrack Backend", style = MaterialTheme.typography.labelLarge, color = Emerald400)
-                    }
-                }
             }
         }
     }

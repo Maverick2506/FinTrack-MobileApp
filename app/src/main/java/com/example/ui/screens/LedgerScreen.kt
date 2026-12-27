@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -88,7 +89,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 import com.example.domain.FormatUtils
+import com.example.domain.UpcomingWindow
 import com.example.ui.components.BudgetWarningBanner
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CompactSummaryBar
@@ -141,6 +144,7 @@ fun LedgerScreen(
     var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var hasNotesOnly by remember { mutableStateOf(false) }
     var upcomingExpanded by remember { mutableStateOf(false) }
+    var laterExpanded by remember { mutableStateOf(false) }
     var filtersExpanded by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isExportingCsv by remember { mutableStateOf(false) }
@@ -150,7 +154,8 @@ fun LedgerScreen(
     val coroutineScope = rememberCoroutineScope()
     val selectionMode = selectedIds.isNotEmpty()
 
-    val todayStr = FormatUtils.torontoTodayStr()
+    val today = FormatUtils.torontoToday()
+    val todayStr = today.toString()
     val resolvedRange = remember(datePreset, customStartDate, customEndDate, todayStr) {
         resolveLedgerDateRange(datePreset, customStartDate, customEndDate)
     }
@@ -232,14 +237,18 @@ fun LedgerScreen(
     val clearedExpense = filtered.filter { it.type == TransactionType.EXPENSE && it.isPaid && !it.isAdjustment() }.sumOf { it.amount }
     val clearedNet = clearedIncome - clearedExpense
 
-    val upcomingRows = remember(filtered, todayStr) {
-        filtered.filter { !it.isPaid && it.date > todayStr }.sortedBy { it.date }
+    val ledgerPartition = remember(filtered, today, uiState.forecast.nextPayday) {
+        UpcomingWindow.partitionLedgerRows(
+            filtered = filtered,
+            today = today,
+            nextPaydayIso = uiState.forecast.nextPayday
+        )
     }
-    val mainDayGroups = remember(filtered, todayStr) {
-        filtered.filterNot { !it.isPaid && it.date > todayStr }
-            .groupBy { it.date }
-            .entries
-            .sortedByDescending { it.key }
+    val upcomingRows = ledgerPartition.upcomingRows
+    val laterRows = ledgerPartition.laterRows
+    val mainDayGroups = ledgerPartition.mainDayGroups
+    val upcomingUntilLabel = remember(ledgerPartition.cutoffDate) {
+        UpcomingWindow.formatUntilLabel(ledgerPartition.cutoffDate)
     }
 
     fun toggleRowSelection(txId: String) {
@@ -651,7 +660,7 @@ fun LedgerScreen(
             }
         }
 
-        // Collapsible Upcoming Section
+        // Collapsible Upcoming Section (unpaid rows after today through next payday / fallback)
         if (upcomingRows.isNotEmpty()) {
             item {
                 GlassPanel(
@@ -661,12 +670,17 @@ fun LedgerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clickable { upcomingExpanded = !upcomingExpanded }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("ledger_upcoming_header"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Icon(
                                 imageVector = if (upcomingExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                                 contentDescription = null,
@@ -674,18 +688,28 @@ fun LedgerScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("UPCOMING", style = MaterialTheme.typography.labelSmall, color = Amber300)
-                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "UPCOMING · $upcomingUntilLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Amber300,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "${upcomingRows.size}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Amber300,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(AmberSurface)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        Spacer(Modifier.width(8.dp))
                         val outSum = upcomingRows.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
                         MoneyText(
                             text = "-${FormatUtils.formatCurrency(outSum)}",
@@ -699,7 +723,9 @@ fun LedgerScreen(
                         upcomingRows.forEachIndexed { idx, row ->
                             LedgerRowItem(
                                 row = row,
+                                today = today,
                                 todayStr = todayStr,
+                                showDueDate = true,
                                 searchQuery = search,
                                 selectedTags = selectedTags,
                                 selectionMode = selectionMode,
@@ -715,6 +741,93 @@ fun LedgerScreen(
                                 }
                             )
                             if (idx < upcomingRows.lastIndex) HorizontalDivider(color = GlassBorder)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Later Section (unpaid rows dated after the next payday / fallback)
+        if (laterRows.isNotEmpty()) {
+            item {
+                GlassPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { laterExpanded = !laterExpanded }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("ledger_later_header"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (laterExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = Zinc400,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "LATER",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc400,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${laterRows.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc300,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Zinc850)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        val laterOutSum = laterRows.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
+                        MoneyText(
+                            text = "-${FormatUtils.formatCurrency(laterOutSum)}",
+                            color = Zinc400,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    if (laterExpanded) {
+                        HorizontalDivider(color = GlassBorder)
+                        laterRows.forEachIndexed { idx, row ->
+                            LedgerRowItem(
+                                row = row,
+                                today = today,
+                                todayStr = todayStr,
+                                showDueDate = true,
+                                searchQuery = search,
+                                selectedTags = selectedTags,
+                                selectionMode = selectionMode,
+                                isSelected = row.id in selectedIds,
+                                isWaitingToSync = row.id in uiState.pendingLocalTxIds,
+                                onToggleSelect = { toggleRowSelection(row.id) },
+                                onToggleTag = ::toggleTag,
+                                onEdit = { onOpenAddTransaction(row) },
+                                onMarkPaid = { viewModel.markTransactionPaid(row.id) },
+                                onDelete = { viewModel.deleteTransaction(row.id) },
+                                onEndSeries = row.recurringGroupId?.takeIf { it.isNotBlank() }?.let { groupId ->
+                                    { endSeriesTarget = groupId to row.name }
+                                }
+                            )
+                            if (idx < laterRows.lastIndex) HorizontalDivider(color = GlassBorder)
                         }
                     }
                 }
@@ -744,7 +857,7 @@ fun LedgerScreen(
                 )
             }
         } else {
-            items(mainDayGroups, key = { it.key }) { (dateStr, dayRows) ->
+            items(mainDayGroups, key = { it.first }) { (dateStr, dayRows) ->
                 val dayNet = dayRows.filterNot { it.isAdjustment() }.sumOf { tx ->
                     when (tx.type) {
                         TransactionType.INCOME -> tx.amount
@@ -780,7 +893,9 @@ fun LedgerScreen(
                         dayRows.forEachIndexed { idx, row ->
                             LedgerRowItem(
                                 row = row,
+                                today = today,
                                 todayStr = todayStr,
+                                showDueDate = false,
                                 searchQuery = search,
                                 selectedTags = selectedTags,
                                 selectionMode = selectionMode,
@@ -841,7 +956,9 @@ fun LedgerScreen(
 @Composable
 private fun LedgerRowItem(
     row: Transaction,
+    today: LocalDate,
     todayStr: String,
+    showDueDate: Boolean = false,
     searchQuery: String,
     selectedTags: Set<String>,
     selectionMode: Boolean,
@@ -958,18 +1075,42 @@ private fun LedgerRowItem(
                     )
                 }
             }
-            val accountDesc = if (row.type == TransactionType.TRANSFER && !row.toAccountName.isNullOrBlank()) {
-                "To ${row.toAccountName}"
-            } else {
-                "${row.category} · ${row.accountName}"
+            val accountDesc = when {
+                row.type == TransactionType.TRANSFER && !row.toAccountName.isNullOrBlank() -> "To ${row.toAccountName}"
+                row.accountName.isNotBlank() -> "${row.category} · ${row.accountName}"
+                else -> row.category
             }
-            Text(
-                text = accountDesc,
-                style = MaterialTheme.typography.bodySmall,
-                color = Zinc500,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (showDueDate) {
+                val dueDateLabel = UpcomingWindow.formatDueDate(row.date, today)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$dueDateLabel · ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc400,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = accountDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc500,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            } else {
+                Text(
+                    text = accountDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Zinc500,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (row.notes.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
                 Row(
@@ -1020,6 +1161,7 @@ private fun LedgerRowItem(
                 }
             }
         }
+        Spacer(Modifier.width(6.dp))
         MoneyText(
             text = amountText,
             color = amountColor,

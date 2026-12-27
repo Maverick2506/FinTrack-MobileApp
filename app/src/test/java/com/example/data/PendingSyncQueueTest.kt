@@ -33,6 +33,7 @@ import com.example.data.remote.LedgerResponseDto
 import com.example.data.remote.LedgerRowDto
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.LoginResponse
+import com.example.data.remote.MorningSummaryDto
 import com.example.data.remote.OneOffBillDto
 import com.example.data.remote.PayCreditCardRequest
 import com.example.data.remote.PaySettingsDto
@@ -132,6 +133,7 @@ class PendingSyncQueueTest {
         override suspend fun getSubscriptionSuggestions(): JsonElement = JsonObject(emptyMap())
         override suspend fun acceptSubscriptionSuggestion(id: String, request: JsonObject): JsonElement = JsonObject(emptyMap())
         override suspend fun dismissSubscriptionSuggestion(id: String, request: JsonObject): JsonElement = JsonObject(emptyMap())
+        override suspend fun getMorningSummary(): Response<MorningSummaryDto> = Response.success<MorningSummaryDto>(204, null)
         override suspend fun getNetWorthHistory(months: Int): JsonElement = JsonObject(emptyMap())
         override suspend fun getMonthCloseReport(month: String): JsonElement = JsonObject(emptyMap())
         override suspend fun getMonthCloseCommentary(month: String): JsonElement = JsonObject(emptyMap())

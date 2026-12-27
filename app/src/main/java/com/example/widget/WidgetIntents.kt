@@ -18,11 +18,15 @@ object WidgetIntents {
     const val DEST_QUICK_ADD = "quick_add"
     const val DEST_SUBSCRIPTIONS = "subscriptions"
     const val DEST_LEDGER = "ledger"
+    const val DEST_DEBTS = "debts"
+    const val DEST_SAVINGS = "savings"
 
     private const val REQUEST_CODE_HOME = 4101
     private const val REQUEST_CODE_QUICK_ADD = 4102
     private const val REQUEST_CODE_SUBSCRIPTIONS = 4103
     private const val REQUEST_CODE_LEDGER = 4104
+    private const val REQUEST_CODE_DEBTS = 4105
+    private const val REQUEST_CODE_SAVINGS = 4106
 
     fun createLaunchIntent(context: Context, destination: String): Intent {
         val normalized = normalizeDestination(destination)
@@ -42,6 +46,8 @@ object WidgetIntents {
             DEST_QUICK_ADD -> REQUEST_CODE_QUICK_ADD
             DEST_SUBSCRIPTIONS -> REQUEST_CODE_SUBSCRIPTIONS
             DEST_LEDGER -> REQUEST_CODE_LEDGER
+            DEST_DEBTS -> REQUEST_CODE_DEBTS
+            DEST_SAVINGS -> REQUEST_CODE_SAVINGS
             else -> REQUEST_CODE_HOME
         }
         return PendingIntent.getActivity(
@@ -59,6 +65,8 @@ object WidgetIntents {
         DEST_QUICK_ADD -> DEST_QUICK_ADD
         DEST_SUBSCRIPTIONS -> DEST_SUBSCRIPTIONS
         DEST_LEDGER -> DEST_LEDGER
+        DEST_DEBTS -> DEST_DEBTS
+        DEST_SAVINGS -> DEST_SAVINGS
         else -> DEST_HOME
     }
 }
