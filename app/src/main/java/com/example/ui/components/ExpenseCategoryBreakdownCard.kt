@@ -87,6 +87,7 @@ fun ExpenseCategoryBreakdownCard(
     monthLabel: String,
     warningThresholdPercent: Int = 80,
     compact: Boolean = false,
+    title: String = "EXPENSES BY CATEGORY",
     onEditTransaction: ((Transaction) -> Unit)? = null,
     onAddExpense: (() -> Unit)? = null,
     onOpenFullBreakdown: (() -> Unit)? = null,
@@ -110,17 +111,18 @@ fun ExpenseCategoryBreakdownCard(
         items.indexOfFirst { it.category == selectedCategory }
     }
     val selectedItem = if (selectedIndex >= 0) items[selectedIndex] else null
-    val displayedLegendItems = remember(items, compact, selectedCategory) {
+    val displayedLegendItems = remember(items, compact, selectedCategory, warningThresholdPercent) {
         if (!compact || items.size <= 5) {
             items
         } else {
             val top = items.take(5)
-            val chosen = items.firstOrNull { it.category == selectedCategory }
-            if (chosen != null && top.none { it.category == chosen.category }) {
-                top.take(4) + chosen
-            } else {
-                top
+            val extraUrgentOrSelected = items.drop(5).filter { item ->
+                val limit = item.budgetLimit
+                val isNearOrOver = limit != null && limit > 0.0 &&
+                    (item.amount / limit) * 100.0 >= warningThresholdPercent
+                isNearOrOver || item.category == selectedCategory
             }
+            top + extraUrgentOrSelected
         }
     }
 
@@ -137,9 +139,14 @@ fun ExpenseCategoryBreakdownCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "EXPENSES BY CATEGORY",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Zinc400
+                    text = title,
+                    style = if (title == "EXPENSES BY CATEGORY") {
+                        MaterialTheme.typography.labelSmall
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    },
+                    color = if (title == "EXPENSES BY CATEGORY") Zinc400 else Zinc100,
+                    modifier = Modifier.testTag("category_breakdown_title")
                 )
                 Text(
                     text = if (items.isEmpty()) {
@@ -347,7 +354,18 @@ fun ExpenseCategoryBreakdownCard(
             }
 
             CategoryChartMode.BARS -> {
-                val barItems = if (compact) items.take(6) else items
+                val barItems = if (!compact || items.size <= 6) {
+                    items
+                } else {
+                    val top = items.take(6)
+                    val extraUrgentOrSelected = items.drop(6).filter { item ->
+                        val limit = item.budgetLimit
+                        val isNearOrOver = limit != null && limit > 0.0 &&
+                            (item.amount / limit) * 100.0 >= warningThresholdPercent
+                        isNearOrOver || item.category == selectedCategory
+                    }
+                    top + extraUrgentOrSelected
+                }
                 val maxScale = barItems.maxOf { max(it.amount, it.budgetLimit ?: 0.0) }.coerceAtLeast(1.0)
                 val hasBudgets = barItems.any { (it.budgetLimit ?: 0.0) > 0.0 }
 
@@ -709,18 +727,32 @@ private fun CategoryLegendList(
             val isSelected = selectedCategory == item.category
             val dimmed = selectedCategory != null && !isSelected
 
-            val budgetPill: Pair<String, Color>? = item.budgetLimit?.takeIf { it > 0.0 }?.let { limit ->
-                val pct = (item.amount / limit) * 100.0
+            val budgetLimit = item.budgetLimit?.takeIf { it > 0.0 }
+            val budgetPct = budgetLimit?.let { (item.amount / it) * 100.0 }
+            val budgetPill: Pair<String, Color>? = budgetPct?.let { pct ->
                 when {
                     pct >= 100.0 -> "Over" to Rose400
                     pct >= warningThresholdPercent -> "${pct.roundToInt()}%" to Amber400
                     else -> null
                 }
             }
+            val budgetTextColor = when {
+                budgetPct == null -> Zinc500
+                budgetPct >= 100.0 -> Rose400
+                budgetPct >= warningThresholdPercent -> Amber400
+                else -> Zinc400
+            }
+            val budgetBarColor = when {
+                budgetPct == null -> Emerald400
+                budgetPct >= 100.0 -> Rose400
+                budgetPct >= warningThresholdPercent -> Amber400
+                else -> Emerald400
+            }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (isSelected) Zinc850 else Color.Transparent)
                     .border(
@@ -731,62 +763,92 @@ private fun CategoryLegendList(
                     .clickable { onSelectCategory(item.category) }
                     .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("category_legend_row_${item.category.lowercase().replace(" ", "_")}"),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(color.copy(alpha = if (dimmed) 0.35f else 1f))
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = item.category,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (dimmed) Zinc500 else Zinc100,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (budgetPill != null) {
-                            val pillBg = if (budgetPill.second == Rose400) RoseSurface else AmberSurface
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(color.copy(alpha = if (dimmed) 0.35f else 1f))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                text = budgetPill.first,
+                                text = item.category,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (dimmed) Zinc500 else Zinc100,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (budgetPill != null) {
+                                val pillBg = if (budgetPill.second == Rose400) RoseSurface else AmberSurface
+                                Text(
+                                    text = budgetPill.first,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = budgetPill.second,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(pillBg)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                        if (budgetLimit != null) {
+                            Text(
+                                text = "${FormatUtils.formatCurrency(item.amount, false)} / ${FormatUtils.formatCurrency(budgetLimit, false)} budget",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = budgetPill.second,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(pillBg)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                color = if (dimmed) Zinc500 else budgetTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = "${item.transactionCount} ${if (item.transactionCount == 1) "expense" else "expenses"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Zinc500,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${item.transactionCount} ${if (item.transactionCount == 1) "expense" else "expenses"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Zinc500
+                        text = "${share.roundToInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) color else Zinc400,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Zinc950)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    MoneyText(
+                        text = FormatUtils.formatCurrency(item.amount),
+                        color = if (dimmed) Zinc500 else Zinc100,
+                        style = MaterialTheme.typography.titleSmall
                     )
                 }
-                Text(
-                    text = "${share.roundToInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) color else Zinc400,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Zinc950)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                MoneyText(
-                    text = FormatUtils.formatCurrency(item.amount),
-                    color = if (dimmed) Zinc500 else Zinc100,
-                    style = MaterialTheme.typography.titleSmall
-                )
+                if (budgetPct != null) {
+                    FinTrackProgressBar(
+                        progress = (budgetPct / 100.0).toFloat(),
+                        color = budgetBarColor,
+                        modifier = Modifier.padding(start = 20.dp)
+                    )
+                }
             }
         }
     }

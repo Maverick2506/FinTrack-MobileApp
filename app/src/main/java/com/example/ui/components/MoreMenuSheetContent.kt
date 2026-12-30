@@ -66,6 +66,7 @@ import com.example.R
 import com.example.data.ObservedAppRecord
 import com.example.data.model.AppThemePreset
 import com.example.data.model.Debt
+import com.example.data.model.Recurrence
 import com.example.data.model.SavingsGoal
 import com.example.data.remote.AiUsageStatus
 import com.example.domain.FormatUtils
@@ -120,7 +121,12 @@ fun MoreMenuSheetContent(
     aiUsage: AiUsageStatus? = null,
     payTitle: String? = null,
     payIncomeNames: List<Pair<String, String>> = emptyList(),
+    expectedPayAmount: Double? = null,
+    expectedPayCadence: Recurrence = Recurrence.BI_WEEKLY,
+    expectedPayNextDate: String? = null,
+    usesRealPaycheques: Boolean = false,
     onUpdateForecastBuffer: (Double) -> Unit = {},
+    onUpdateExpectedPay: (Double?, Recurrence, String?) -> Unit = { _, _, _ -> },
     onToggleForecastEstimateIncome: (Boolean) -> Unit = {},
     onToggleDebtInterest: (Boolean) -> Unit = {},
     onSelectPayTitle: (String?) -> Unit = {},
@@ -166,6 +172,7 @@ fun MoreMenuSheetContent(
         mutableStateOf(if (initialTabSettings) MoreSheetTab.SETTINGS else MoreSheetTab.MENU)
     }
     var showBufferDialog by remember { mutableStateOf(false) }
+    var showExpectedPayDialog by remember { mutableStateOf(false) }
     val menuScrollState = rememberScrollState()
     val settingsScrollState = rememberScrollState()
     val isConnected = connectionState.authMode == AuthMode.CONNECTED
@@ -201,6 +208,12 @@ fun MoreMenuSheetContent(
         forecastBuffer = forecastBuffer,
         selectedPayLabel = selectedPayLabel
     )
+    val expectedPayStatus = SettingsStatus.expectedPay(
+        expectedPayAmount = expectedPayAmount,
+        expectedPayNextDate = expectedPayNextDate,
+        usesRealPaycheques = usesRealPaycheques
+    )
+    val isExpectedPayActive = !usesRealPaycheques && expectedPayAmount != null && expectedPayAmount > 0.0
     val widgetStatus = SettingsStatus.widget(hideAmounts = widgetHideAmounts)
     val appLockStatus = SettingsStatus.appLock(
         enabled = biometricLockState.isEnabled,
@@ -385,24 +398,26 @@ fun MoreMenuSheetContent(
                         status = paymentPromptsStatus
                     )
 
-                    // 3. Forecast and pay (only when connected)
-                    if (isConnected) {
-                        ForecastAndPaySettingsGroup(
-                            status = forecastAndPayStatus,
-                            expanded = SettingsSectionId.FORECAST_AND_PAY in expandedSections,
-                            onToggleExpanded = { toggleSection(SettingsSectionId.FORECAST_AND_PAY) },
-                            forecastBuffer = forecastBuffer,
-                            forecastEstimateIncome = forecastEstimateIncome,
-                            debtInterestEnabled = debtInterestEnabled,
-                            payTitle = payTitle,
-                            payTitleOptions = payTitleOptions,
-                            selectedPayLabel = selectedPayLabel,
-                            onEditForecastBuffer = { showBufferDialog = true },
-                            onToggleForecastEstimateIncome = onToggleForecastEstimateIncome,
-                            onToggleDebtInterest = onToggleDebtInterest,
-                            onSelectPayTitle = onSelectPayTitle
-                        )
-                    }
+                    // 3. Forecast and pay
+                    ForecastAndPaySettingsGroup(
+                        status = forecastAndPayStatus,
+                        expanded = SettingsSectionId.FORECAST_AND_PAY in expandedSections,
+                        onToggleExpanded = { toggleSection(SettingsSectionId.FORECAST_AND_PAY) },
+                        isConnected = isConnected,
+                        forecastBuffer = forecastBuffer,
+                        expectedPayStatus = expectedPayStatus,
+                        isExpectedPayActive = isExpectedPayActive,
+                        forecastEstimateIncome = forecastEstimateIncome,
+                        debtInterestEnabled = debtInterestEnabled,
+                        payTitle = payTitle,
+                        payTitleOptions = payTitleOptions,
+                        selectedPayLabel = selectedPayLabel,
+                        onEditForecastBuffer = { showBufferDialog = true },
+                        onEditExpectedPay = { showExpectedPayDialog = true },
+                        onToggleForecastEstimateIncome = onToggleForecastEstimateIncome,
+                        onToggleDebtInterest = onToggleDebtInterest,
+                        onSelectPayTitle = onSelectPayTitle
+                    )
 
                     // 4. Widget
                     WidgetSettingsSection(
@@ -479,6 +494,18 @@ fun MoreMenuSheetContent(
             }
         )
     }
+
+    if (showExpectedPayDialog) {
+        ExpectedPayDialog(
+            currentAmount = expectedPayAmount,
+            currentCadence = expectedPayCadence,
+            currentNextDate = expectedPayNextDate,
+            onDismiss = { showExpectedPayDialog = false },
+            onSave = { amount, cadence, nextDate ->
+                onUpdateExpectedPay(amount, cadence, nextDate)
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -487,13 +514,17 @@ private fun ForecastAndPaySettingsGroup(
     status: SettingsStatusSummary,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
+    isConnected: Boolean,
     forecastBuffer: Double,
+    expectedPayStatus: String,
+    isExpectedPayActive: Boolean,
     forecastEstimateIncome: Boolean,
     debtInterestEnabled: Boolean,
     payTitle: String?,
     payTitleOptions: List<Pair<String, String>>,
     selectedPayLabel: String?,
     onEditForecastBuffer: () -> Unit,
+    onEditExpectedPay: () -> Unit,
     onToggleForecastEstimateIncome: (Boolean) -> Unit,
     onToggleDebtInterest: (Boolean) -> Unit,
     onSelectPayTitle: (String?) -> Unit
@@ -554,6 +585,62 @@ private fun ForecastAndPaySettingsGroup(
         }
 
         HorizontalDivider(color = GlassBorder)
+
+        // Expected pay
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.settings_expected_pay_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Zinc100
+                )
+                Text(
+                    text = expectedPayStatus,
+                    style = if (isExpectedPayActive) {
+                        MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    color = if (isExpectedPayActive) Emerald400 else Zinc400,
+                    modifier = Modifier.testTag("settings_expected_pay_status")
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onEditExpectedPay() }
+                    .testTag("settings_expected_pay_button"),
+                color = Zinc850,
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = stringResource(R.string.settings_expected_pay_edit_desc),
+                        tint = Emerald400,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Edit",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Zinc100
+                    )
+                }
+            }
+        }
+
+        if (isConnected) {
+            HorizontalDivider(color = GlassBorder)
 
         // Estimate my income in the forecast switch
         Row(
@@ -672,6 +759,7 @@ private fun ForecastAndPaySettingsGroup(
                             labelColor = Zinc300
                         )
                     )
+                }
                 }
             }
         }

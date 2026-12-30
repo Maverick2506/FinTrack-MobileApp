@@ -974,7 +974,10 @@ fun ExpectedPayDialog(
         titleContentColor = Zinc100,
         title = { Text("Expected Paycheque", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     "Used to project your 60-day cash flow and Safe to Spend balance until payday.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -996,7 +999,10 @@ fun ExpectedPayDialog(
                     pickerButtonTestTag = "expected_pay_date_picker_button"
                 )
                 Text("Cadence", style = MaterialTheme.typography.labelMedium, color = Zinc400)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     listOf(Recurrence.WEEKLY, Recurrence.BI_WEEKLY, Recurrence.MONTHLY).forEach { rec ->
                         FilterChip(
                             selected = cadence == rec,

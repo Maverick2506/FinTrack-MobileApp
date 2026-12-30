@@ -82,7 +82,6 @@ import com.example.ui.components.PrimaryActionButton
 import com.example.ui.components.RenewalTimelineCard
 import com.example.ui.components.StaggeredEntryContainer
 import com.example.ui.components.TrackedSubscriptionCard
-import com.example.ui.components.UpcomingRemindersBanner
 import com.example.ui.theme.Amber300
 import com.example.ui.theme.AmberSurface
 import com.example.ui.theme.Emerald400
@@ -362,21 +361,7 @@ fun SubscriptionsScreen(
 
                     SubscriptionsTab.ALERTS -> {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            if (uiState.visiblePaymentReminders.isNotEmpty()) {
-                                StaggeredEntryContainer(index = 0) {
-                                    UpcomingRemindersBanner(
-                                        reminders = uiState.visiblePaymentReminders,
-                                        leadDays = uiState.billReminderLeadDays,
-                                        remindersEnabled = uiState.billRemindersEnabled,
-                                        hasNotificationPermission = uiState.hasNotificationPermission,
-                                        onMarkPaid = { viewModel.markTransactionPaid(it) },
-                                        onRequestNotificationPermission = onRequestNotificationPermission,
-                                        onDismiss = { viewModel.dismissCurrentReminderBanner() }
-                                    )
-                                }
-                            }
-
-                            StaggeredEntryContainer(index = 1) {
+                            StaggeredEntryContainer(index = 0) {
                                 RenewalTimelineCard(
                                     upcoming = summary.upcoming30Days,
                                     onMarkPaid = { viewModel.markTransactionPaid(it) },
@@ -390,7 +375,7 @@ fun SubscriptionsScreen(
                                 )
                             }
 
-                            StaggeredEntryContainer(index = 2) {
+                            StaggeredEntryContainer(index = 1) {
                                 BillReminderSettingsCard(
                                     remindersEnabled = uiState.billRemindersEnabled,
                                     leadDays = uiState.billReminderLeadDays,

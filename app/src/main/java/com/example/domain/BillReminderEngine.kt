@@ -49,6 +49,13 @@ object BillReminderEngine {
     val SUPPORTED_LEAD_DAYS = listOf(1, 3, 5, 7)
 
     /**
+     * Counts only repeating bills (recurrence != Recurrence.NONE) due within the reminder window,
+     * excluding one-time bills and credit card due reminders.
+     */
+    fun repeatingBillsDueCount(reminders: List<PaymentReminder>): Int =
+        reminders.count { it.recurrence != Recurrence.NONE }
+
+    /**
      * Computes the next occurrence date on or after [today] for a recurring transaction
      * (or returns its own date if unpaid).
      */

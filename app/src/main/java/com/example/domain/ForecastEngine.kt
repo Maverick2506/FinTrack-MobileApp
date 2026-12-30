@@ -13,7 +13,10 @@ data class ForecastDayItem(
     val title: String,
     val amount: Double,
     val type: String? = null,
-    val estimated: Boolean = false
+    val estimated: Boolean = false,
+    val statement: Boolean = false,
+    val debtId: String? = null,
+    val planned: Boolean = false
 )
 
 data class ForecastDayPoint(
@@ -36,7 +39,10 @@ data class CashForecast(
     val planningAmount: Double? = null,
     val expectedPayActive: Boolean? = null,
     val isServerForecast: Boolean = false,
-    val isLocalFallbackWhileSignedIn: Boolean = false
+    val isLocalFallbackWhileSignedIn: Boolean = false,
+    val startBalance: Double? = null,
+    val paySeriesCadence: Recurrence? = null,
+    val hasPaySeries: Boolean = false
 )
 
 object ForecastEngine {
@@ -183,7 +189,8 @@ object ForecastEngine {
             isLow = isLow,
             nextPayday = nextPayday?.toString(),
             nextPayAmount = nextPayAmount,
-            days = points
+            days = points,
+            startBalance = roundCents(settings.checkingBalance)
         )
     }
 

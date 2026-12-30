@@ -98,4 +98,20 @@
     <string name="overview_pill_planned">Planned</string>
     <string name="overview_all_bills_paid_this_month">All bills for this month are paid.</string>
     <string name="overview_no_unpaid_bills_in_month">No unpaid bills in %1$s.</string>
+    <string name="overview_action_calendar">Calendar</string>
+    <string name="overview_due_by_payday">Due by payday</string>
+    <string name="overview_due_next_14_days">Due in the next 14 days</string>
+    <string name="overview_bills_in_month">Bills in %1$s</string>
+    <string name="overview_overdue">Overdue</string>
+    <string name="overview_show_more_bills">Show %1$d more</string>
+    <string name="overview_show_less_bills">Show less</string>
+    <string name="overview_net_balance_with_month">Net balance, with %1$s</string>
+    <string name="overview_label_in">In</string>
+    <string name="overview_label_out">Out</string>
+    <string name="overview_label_net">Net</string>
+    <string name="label_spending_and_budgets">Spending and budgets</string>
+    <string name="settings_expected_pay_title">Expected pay</string>
+    <string name="settings_expected_pay_edit_desc">Edit expected pay</string>
+    <string name="ledger_paid_only">paid only</string>
+    <string name="ledger_filtered">filtered</string>
 </resources>

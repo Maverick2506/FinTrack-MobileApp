@@ -3,7 +3,7 @@ package com.example.domain
 import com.example.data.model.CategoryBudget
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
-import com.example.data.model.isAdjustment
+import java.time.LocalDate
 import java.time.YearMonth
 import kotlin.math.round
 
@@ -35,19 +35,21 @@ object BudgetAlertEngine {
         transactions: List<Transaction>,
         budgets: List<CategoryBudget>,
         yearMonth: YearMonth,
-        warningThresholdPercent: Int = 80
+        warningThresholdPercent: Int = 80,
+        today: LocalDate = FormatUtils.torontoToday()
     ): List<BudgetAlert> {
         if (budgets.isEmpty()) return emptyList()
         val threshold = warningThresholdPercent.coerceIn(50, 99).toDouble()
-        val ymPrefix = yearMonth.toString()
 
         val spendingByCategory = transactions
             .asSequence()
             .filter {
-                it.deletedAt == null &&
-                    it.type == TransactionType.EXPENSE &&
-                    !it.isAdjustment() &&
-                    it.date.startsWith(ymPrefix)
+                it.type == TransactionType.EXPENSE &&
+                    OverviewSummary.countsTowardMonthTotals(
+                        tx = it,
+                        month = yearMonth,
+                        today = today
+                    )
             }
             .groupBy { it.category }
             .mapValues { (_, list) -> list.sumOf { it.amount } }

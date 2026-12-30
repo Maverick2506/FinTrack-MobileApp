@@ -30,8 +30,11 @@ import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.domain.ForecastEngine
 import com.example.domain.OverviewMonth
+import com.example.ui.screens.HomeMonthlyCashFlowDisplay
+import com.example.ui.screens.OverviewCurrentMonthCard
 import com.example.ui.screens.OverviewHeroAndNetBalance
 import com.example.ui.screens.OverviewMonthBar
+import java.time.LocalDate
 import java.time.YearMonth
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -69,6 +72,7 @@ class DashboardOverviewMonthUiTest {
     @Test
     fun switchingMonthsUpdatesHeroAndNetBalanceAndTodayRestoresSafeToSpend() {
         val currentMonth = YearMonth.of(2026, 12)
+        val today = LocalDate.of(2026, 12, 20)
         val transactions = listOf(
             // Oct 2026: net = +500
             sampleTx("oct_in", "2026-10-05", TransactionType.INCOME, 2000.0),
@@ -98,32 +102,42 @@ class DashboardOverviewMonthUiTest {
                     OverviewMonthBar(
                         selectedMonth = selectedMonth,
                         isCurrentMonth = isCurrentMonth,
-                        hasExpectedPay = true,
                         onPrevMonth = { selectedMonth = selectedMonth.minusMonths(1) },
                         onNextMonth = { selectedMonth = selectedMonth.plusMonths(1) },
-                        onResetToCurrentMonth = { selectedMonth = currentMonth },
-                        onEditExpectedPay = {}
+                        onResetToCurrentMonth = { selectedMonth = currentMonth }
                     )
                     Spacer(Modifier.height(14.dp))
                     OverviewHeroAndNetBalance(
                         selectedMonth = selectedMonth,
                         currentTorontoMonth = currentMonth,
                         forecast = forecast,
-                        expectedPayAmount = 2000.0,
-                        currentMonthNetBalance = 980.25,
-                        isCurrentMonthNetBalanceLoading = false,
+                        checkingBalance = 2500.0,
+                        today = today,
                         otherMonthMetrics = otherMetrics
                     )
+                    if (isCurrentMonth) {
+                        Spacer(Modifier.height(14.dp))
+                        OverviewCurrentMonthCard(
+                            selectedMonth = selectedMonth,
+                            cashFlow = HomeMonthlyCashFlowDisplay(
+                                income = 1100.0,
+                                expenses = 1000.0,
+                                net = 100.0
+                            ),
+                            netBalance = 980.25,
+                            isNetBalanceLoading = false
+                        )
+                    }
                 }
             }
         }
         composeTestRule.waitForIdle()
 
-        // Current month starts with Safe to spend + current Net balance
+        // Current month starts with Safe to spend + current Month card containing Net balance
         composeTestRule.onNodeWithText("Safe to spend").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_net_balance_value").assertTextEquals("$980.25")
         composeTestRule.onNodeWithTag("dashboard_net_balance_caption")
-            .assertTextEquals("Last month + this month")
+            .assertTextEquals("Net balance, with November")
 
         // Tap previous month -> November 2026
         composeTestRule.onNodeWithTag("prev_month_button").performClick()
@@ -146,6 +160,7 @@ class DashboardOverviewMonthUiTest {
         composeTestRule.onNodeWithTag("dashboard_net_balance_caption")
             .assertTextEquals("October + November")
         composeTestRule.onNodeWithText("Safe to spend").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("overview_current_month_card").assertDoesNotExist()
 
         // Tap Today -> returns to Safe to spend
         composeTestRule.onNodeWithText("Today").assertIsDisplayed().performClick()
@@ -154,7 +169,7 @@ class DashboardOverviewMonthUiTest {
         composeTestRule.onNodeWithText("Safe to spend").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_net_balance_value").assertTextEquals("$980.25")
         composeTestRule.onNodeWithTag("dashboard_net_balance_caption")
-            .assertTextEquals("Last month + this month")
+            .assertTextEquals("Net balance, with November")
 
         // Tap next month -> January 2027 (cross-year label & caption, Planned pill, negative net)
         composeTestRule.onNodeWithTag("next_month_button").performClick()
@@ -198,20 +213,16 @@ class DashboardOverviewMonthUiTest {
                             OverviewMonthBar(
                                 selectedMonth = pastMonth,
                                 isCurrentMonth = false,
-                                hasExpectedPay = true,
                                 onPrevMonth = {},
                                 onNextMonth = {},
-                                onResetToCurrentMonth = {},
-                                onEditExpectedPay = {}
+                                onResetToCurrentMonth = {}
                             )
                             Spacer(Modifier.height(14.dp))
                             OverviewHeroAndNetBalance(
                                 selectedMonth = pastMonth,
                                 currentTorontoMonth = currentMonth,
                                 forecast = forecast,
-                                expectedPayAmount = 2000.0,
-                                currentMonthNetBalance = null,
-                                isCurrentMonthNetBalanceLoading = false,
+                                checkingBalance = 0.0,
                                 otherMonthMetrics = metrics
                             )
                         }

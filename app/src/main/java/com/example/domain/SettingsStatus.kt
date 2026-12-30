@@ -75,6 +75,35 @@ object SettingsStatus {
         return SettingsStatusSummary(text = text)
     }
 
+    fun usesRealPaycheques(forecast: CashForecast): Boolean {
+        if (!forecast.isServerForecast || forecast.expectedPayActive == true) return false
+        val source = forecast.incomeSource?.trim()?.lowercase().orEmpty()
+        val sourceIsReal = source.contains("series") ||
+            source.contains("actual") ||
+            source.contains("detected") ||
+            source.contains("paycheque")
+        return forecast.hasPaySeries || forecast.nextPayday != null || sourceIsReal
+    }
+
+    fun expectedPay(
+        expectedPayAmount: Double?,
+        expectedPayNextDate: String?,
+        usesRealPaycheques: Boolean
+    ): String {
+        if (usesRealPaycheques) {
+            return "Not used now: your real paycheques are used"
+        }
+        val amt = expectedPayAmount?.takeIf { it > 0.0 }
+        val nextDate = expectedPayNextDate?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            amt != null && nextDate != null ->
+                "${FormatUtils.formatCurrency(amt, showCents = false)} · Next ${FormatUtils.formatShortDate(nextDate)}"
+            amt != null ->
+                FormatUtils.formatCurrency(amt, showCents = false)
+            else -> "Not set"
+        }
+    }
+
     fun widget(hideAmounts: Boolean): SettingsStatusSummary {
         return SettingsStatusSummary(
             text = if (hideAmounts) "Amounts hidden" else "Amounts shown"

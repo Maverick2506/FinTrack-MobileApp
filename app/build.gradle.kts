@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.fintrack.vkmqrx"
         minSdk = 26
         targetSdk = 36
-        versionCode = 38
-        versionName = "7.0.38"
+        versionCode = 39
+        versionName = "7.0.39"
         buildConfigField(
             "String",
             "DEFAULT_API_BASE_URL",

@@ -119,6 +119,27 @@ fun resolveLedgerDateRange(
     }
 }
 
+fun formatLedgerTotalsCaption(
+    preset: LedgerDatePreset,
+    resolvedRange: ResolvedDateRange,
+    hasNonDateFilter: Boolean
+): String {
+    val dateLabel = when (preset) {
+        LedgerDatePreset.ALL -> "All time"
+        LedgerDatePreset.THIS_MONTH -> "This Month"
+        LedgerDatePreset.LAST_30 -> "Last 30 days"
+        LedgerDatePreset.LAST_90 -> "Last 90 days"
+        LedgerDatePreset.CUSTOM -> resolvedRange.chipLabel
+    }
+    return buildString {
+        append(dateLabel)
+        append(" · paid only")
+        if (hasNonDateFilter) {
+            append(" · filtered")
+        }
+    }
+}
+
 private fun parseIsoDateOrNull(raw: String): LocalDate? =
     runCatching { LocalDate.parse(raw.trim()) }.getOrNull()
 

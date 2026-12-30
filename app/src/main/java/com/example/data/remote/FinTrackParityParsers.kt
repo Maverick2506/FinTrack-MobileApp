@@ -199,7 +199,10 @@ object FinTrackParityParsers {
                         ?: "Item",
                     amount = roundCents(itemDto.amount),
                     type = itemDto.type,
-                    estimated = itemDto.estimated == true
+                    estimated = itemDto.estimated == true,
+                    statement = itemDto.statement == true,
+                    debtId = itemDto.debtId?.trim()?.takeIf { it.isNotEmpty() },
+                    planned = itemDto.planned == true
                 )
             }
             val itemSum = roundCents(parsedItems.sumOf { it.amount })
@@ -224,6 +227,8 @@ object FinTrackParityParsers {
             ?: today
         val safeToSpend = dto.safeToSpend ?: roundCents(max(0.0, lowestBalance - buffer))
         val nextPayday = dto.nextPayday?.takeIf { it.isNotBlank() }
+        val resolvedPlanningAmount = dto.planningAmount ?: dto.paySeries?.planningAmount
+        val paySeriesCadence = parsePaySeriesCadenceOrNull(dto.paySeries?.cadence)
 
         return CashForecast(
             safeToSpend = roundCents(safeToSpend),
@@ -232,14 +237,28 @@ object FinTrackParityParsers {
             buffer = roundCents(buffer),
             isLow = lowestBalance < buffer,
             nextPayday = nextPayday,
-            nextPayAmount = dto.planningAmount,
+            nextPayAmount = resolvedPlanningAmount,
             days = days,
             incomeSource = dto.incomeSource?.takeIf { it.isNotBlank() },
-            planningAmount = dto.planningAmount,
+            planningAmount = resolvedPlanningAmount,
             expectedPayActive = dto.expectedPayActive,
             isServerForecast = true,
-            isLocalFallbackWhileSignedIn = false
+            isLocalFallbackWhileSignedIn = false,
+            startBalance = roundCents(startBalance),
+            paySeriesCadence = paySeriesCadence,
+            hasPaySeries = dto.paySeries != null
         )
+    }
+
+    private fun parsePaySeriesCadenceOrNull(raw: String?): com.example.data.model.Recurrence? {
+        val norm = raw?.trim()?.lowercase()?.replace('_', '-') ?: return null
+        return when (norm) {
+            "weekly" -> com.example.data.model.Recurrence.WEEKLY
+            "bi-weekly", "biweekly", "every 2 weeks", "fortnightly" -> com.example.data.model.Recurrence.BI_WEEKLY
+            "monthly" -> com.example.data.model.Recurrence.MONTHLY
+            "yearly", "annual", "annually" -> com.example.data.model.Recurrence.YEARLY
+            else -> null
+        }
     }
 
     // --- Part 2: End Recurring Series Dry-Run ---

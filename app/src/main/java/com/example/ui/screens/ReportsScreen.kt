@@ -125,9 +125,13 @@ fun ReportsScreen(
         }
     }
 
-    val savingsRate = if (uiState.monthIncome > 0.0) {
-        ((uiState.monthIncome - uiState.monthExpenses) / uiState.monthIncome) * 100.0
-    } else 0.0
+    val displayIncome = uiState.analyticsIncome
+    val displayExpenses = uiState.analyticsExpenses
+    val savingsRate: Double? = if (displayIncome != null && displayExpenses != null) {
+        if (displayIncome > 0.0) {
+            ((displayIncome - displayExpenses) / displayIncome) * 100.0
+        } else 0.0
+    } else null
 
     val budgetMap = remember(uiState.snapshot.budgets) {
         uiState.snapshot.budgets.associate { it.category to it.monthlyLimit }
@@ -177,20 +181,25 @@ fun ReportsScreen(
                     items = listOf(
                         SummaryMetric(
                             label = "Income",
-                            value = FormatUtils.formatCurrency(uiState.monthIncome, false),
-                            valueColor = Emerald400,
-                            animatedAmount = uiState.monthIncome
+                            value = displayIncome?.let { FormatUtils.formatCurrency(it, false) } ?: "—",
+                            valueColor = if (displayIncome != null) Emerald400 else Zinc400,
+                            animatedAmount = displayIncome
                         ),
                         SummaryMetric(
                             label = "Spending",
-                            value = FormatUtils.formatCurrency(uiState.monthExpenses, false),
-                            valueColor = Rose400,
-                            animatedAmount = uiState.monthExpenses
+                            value = displayExpenses?.let { FormatUtils.formatCurrency(it, false) } ?: "—",
+                            valueColor = if (displayExpenses != null) Rose400 else Zinc400,
+                            animatedAmount = displayExpenses
                         ),
                         SummaryMetric(
                             label = "Save Rate",
-                            value = "${savingsRate.toInt()}%",
-                            valueColor = if (savingsRate >= 20.0) Emerald400 else if (savingsRate >= 0) Zinc100 else Rose400,
+                            value = savingsRate?.let { "${it.toInt()}%" } ?: "—",
+                            valueColor = when {
+                                savingsRate == null -> Zinc400
+                                savingsRate >= 20.0 -> Emerald400
+                                savingsRate >= 0 -> Zinc100
+                                else -> Rose400
+                            },
                             animatedPercent = savingsRate
                         )
                     )

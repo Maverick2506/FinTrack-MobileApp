@@ -94,7 +94,8 @@ data class PaychequeCyclePlan(
     val wantsPercent: Int,
     val savingsPercent: Int,
     val cycleBillEvents: List<CalendarEventItem>,
-    val categoryRollovers: List<CategoryRolloverItem>
+    val categoryRollovers: List<CategoryRolloverItem>,
+    val usingRealPaycheques: Boolean = false
 )
 
 /**
@@ -109,7 +110,8 @@ object CashFlowCalendarEngine {
     fun buildMonthCalendar(
         snapshot: FinTrackSnapshot,
         yearMonth: YearMonth,
-        today: LocalDate = FormatUtils.torontoToday()
+        today: LocalDate = FormatUtils.torontoToday(),
+        forecast: CashForecast? = null
     ): MonthlyCalendarData {
         val activeTx = snapshot.transactions.filter { it.deletedAt == null }
         val monthStart = yearMonth.atDay(1)
@@ -215,22 +217,49 @@ object CashFlowCalendarEngine {
         }
 
         // 4. Credit Card Payment Due Dates
-        for (card in snapshot.creditCards) {
-            if (card.currentBalance <= 0.0) continue
-            val due = FormatUtils.parseDateOrNull(card.dueDate) ?: continue
-            if (!due.isBefore(monthStart) && !due.isAfter(monthEnd)) {
-                addEvent(
-                    CalendarEventItem(
-                        id = "card_due_${card.id}_$due",
-                        date = due.toString(),
-                        title = "${card.name} Due",
-                        subtitle = "Credit card balance due",
-                        amount = card.currentBalance,
-                        kind = CalendarEventKind.CARD_DUE,
-                        category = "Credit Card",
-                        isPaid = false
+        if (forecast != null && forecast.isServerForecast) {
+            forecast.days.forEachIndexed { dayIdx, day ->
+                val d = FormatUtils.parseDateOrNull(day.date) ?: return@forEachIndexed
+                if (!d.isBefore(monthStart) && !d.isAfter(monthEnd)) {
+                    day.items.forEachIndexed { itemIdx, item ->
+                        if (item.statement) {
+                            val amt = roundCents(abs(item.amount))
+                            if (amt > 0.0) {
+                                addEvent(
+                                    CalendarEventItem(
+                                        id = "forecast_card_${day.date}_${dayIdx}_$itemIdx",
+                                        date = day.date,
+                                        title = item.title,
+                                        subtitle = "Credit card payment",
+                                        amount = amt,
+                                        kind = CalendarEventKind.CARD_DUE,
+                                        category = "Credit Card",
+                                        isPaid = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (card in snapshot.creditCards) {
+                if (card.currentBalance <= 0.0) continue
+                val due = FormatUtils.parseDateOrNull(card.dueDate) ?: continue
+                if (!due.isBefore(monthStart) && !due.isAfter(monthEnd)) {
+                    addEvent(
+                        CalendarEventItem(
+                            id = "card_due_${card.id}_$due",
+                            date = due.toString(),
+                            title = "${card.name} Due",
+                            subtitle = "Credit card balance due",
+                            amount = card.currentBalance,
+                            kind = CalendarEventKind.CARD_DUE,
+                            category = "Credit Card",
+                            isPaid = false
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -325,40 +354,65 @@ object CashFlowCalendarEngine {
 
     fun buildPaychequePlan(
         snapshot: FinTrackSnapshot,
-        today: LocalDate = FormatUtils.torontoToday()
+        today: LocalDate = FormatUtils.torontoToday(),
+        forecast: CashForecast? = null
     ): PaychequeCyclePlan {
         val settings = snapshot.settings
         val activeTx = snapshot.transactions.filter { it.deletedAt == null && !it.isAdjustment() }
-        val cadence = if (settings.expectedPayCadence == Recurrence.NONE) {
+
+        val serverNextPayday = if (forecast != null && forecast.isServerForecast && forecast.expectedPayActive != true) {
+            FormatUtils.parseDateOrNull(forecast.nextPayday)?.takeIf { !it.isBefore(today) }
+        } else {
+            null
+        }
+        val usingRealPaycheques = serverNextPayday != null
+
+        val savedCadence = if (settings.expectedPayCadence == Recurrence.NONE) {
             Recurrence.BI_WEEKLY
         } else {
             settings.expectedPayCadence
         }
+        val cadence = if (usingRealPaycheques) {
+            forecast?.paySeriesCadence ?: savedCadence
+        } else {
+            savedCadence
+        }
+
         val payAnchor = FormatUtils.parseDateOrNull(settings.expectedPayNextDate)
-        val isConfigured = settings.expectedPayAmount != null && settings.expectedPayAmount > 0.0 && payAnchor != null
+        val isConfigured = if (usingRealPaycheques) {
+            true
+        } else {
+            settings.expectedPayAmount != null && settings.expectedPayAmount > 0.0 && payAnchor != null
+        }
 
         // Determine current paycheque cycle window [cycleStart .. cycleEnd] where nextPayday = cycleEnd + 1
-        val (cycleStart, nextPayday) = if (payAnchor != null) {
-            var next: LocalDate = payAnchor
-            var guard = 0
-            while (!next.isAfter(today) && guard < 120) {
-                next = advance(next, cadence)
-                guard++
+        val (cycleStart, nextPayday) = when {
+            serverNextPayday != null -> {
+                retreat(serverNextPayday, cadence) to serverNextPayday
             }
-            guard = 0
-            while (!retreat(next, cadence).isBefore(today.plusDays(1)) && guard < 120) {
-                next = retreat(next, cadence)
-                guard++
+            payAnchor != null -> {
+                var next: LocalDate = payAnchor
+                var guard = 0
+                while (!next.isAfter(today) && guard < 120) {
+                    next = advance(next, cadence)
+                    guard++
+                }
+                guard = 0
+                while (!retreat(next, cadence).isBefore(today.plusDays(1)) && guard < 120) {
+                    next = retreat(next, cadence)
+                    guard++
+                }
+                val start = retreat(next, cadence)
+                start to next
             }
-            val start = retreat(next, cadence)
-            start to next
-        } else {
-            // Default semi-monthly fallback (1st–15th or 16th–end of month)
-            val ym = YearMonth.from(today)
-            if (today.dayOfMonth <= 15) {
-                ym.atDay(1) to ym.atDay(16)
-            } else {
-                ym.atDay(16) to ym.plusMonths(1).atDay(1)
+            else -> {
+                // Default semi-monthly fallback (1st–15th or 16th–end of month)
+                val ym = YearMonth.from(today)
+                if (today.dayOfMonth <= 15) {
+                    ym.atDay(1) to ym.atDay(16)
+                } else {
+                    ym.atDay(16) to ym.plusMonths(1).atDay(1)
+                }
             }
         }
         val cycleEnd = nextPayday.minusDays(1)
@@ -366,7 +420,7 @@ object CashFlowCalendarEngine {
         val daysRemaining = ChronoUnit.DAYS.between(today, nextPayday).toInt().coerceAtLeast(0)
 
         // Previous paycheque cycle window for rollover calculation
-        val prevCycleStart = if (payAnchor != null) {
+        val prevCycleStart = if (usingRealPaycheques || payAnchor != null) {
             retreat(cycleStart, cadence)
         } else {
             cycleStart.minusDays(cycleDays.toLong())
@@ -384,11 +438,21 @@ object CashFlowCalendarEngine {
         }
 
         val loggedCycleIncome = currentCycleTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
+        val prevCycleIncome = prevCycleTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
         val paychequeAmount = roundCents(
-            when {
-                settings.expectedPayAmount != null && settings.expectedPayAmount > 0.0 -> settings.expectedPayAmount
-                loggedCycleIncome > 0.0 -> loggedCycleIncome
-                else -> prevCycleTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
+            if (usingRealPaycheques) {
+                val planning = forecast?.planningAmount?.takeIf { it > 0.0 }
+                when {
+                    loggedCycleIncome > 0.0 -> loggedCycleIncome
+                    planning != null -> planning
+                    else -> prevCycleIncome
+                }
+            } else {
+                when {
+                    settings.expectedPayAmount != null && settings.expectedPayAmount > 0.0 -> settings.expectedPayAmount
+                    loggedCycleIncome > 0.0 -> loggedCycleIncome
+                    else -> prevCycleIncome
+                }
             }
         )
 
@@ -463,21 +527,48 @@ object CashFlowCalendarEngine {
                     )
                 )
             }
-        snapshot.creditCards.forEach { card ->
-            val due = FormatUtils.parseDateOrNull(card.dueDate) ?: return@forEach
-            if (card.currentBalance > 0.0 && !due.isBefore(cycleStart) && !due.isAfter(cycleEnd)) {
-                cycleBillEvents.add(
-                    CalendarEventItem(
-                        id = "cycle_card_${card.id}",
-                        date = due.toString(),
-                        title = "${card.name} Due",
-                        subtitle = "Credit card statement due",
-                        amount = card.currentBalance,
-                        kind = CalendarEventKind.CARD_DUE,
-                        category = "Credit Card",
-                        isPaid = false
+        if (forecast != null && forecast.isServerForecast) {
+            forecast.days.forEachIndexed { dayIdx, day ->
+                val d = FormatUtils.parseDateOrNull(day.date) ?: return@forEachIndexed
+                if (!d.isBefore(cycleStart) && !d.isAfter(cycleEnd)) {
+                    day.items.forEachIndexed { itemIdx, item ->
+                        if (item.statement) {
+                            val amt = roundCents(abs(item.amount))
+                            if (amt > 0.0) {
+                                cycleBillEvents.add(
+                                    CalendarEventItem(
+                                        id = "cycle_forecast_card_${day.date}_${dayIdx}_$itemIdx",
+                                        date = day.date,
+                                        title = item.title,
+                                        subtitle = "Credit card payment",
+                                        amount = amt,
+                                        kind = CalendarEventKind.CARD_DUE,
+                                        category = "Credit Card",
+                                        isPaid = false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            snapshot.creditCards.forEach { card ->
+                val due = FormatUtils.parseDateOrNull(card.dueDate) ?: return@forEach
+                if (card.currentBalance > 0.0 && !due.isBefore(cycleStart) && !due.isAfter(cycleEnd)) {
+                    cycleBillEvents.add(
+                        CalendarEventItem(
+                            id = "cycle_card_${card.id}",
+                            date = due.toString(),
+                            title = "${card.name} Due",
+                            subtitle = "Credit card statement due",
+                            amount = card.currentBalance,
+                            kind = CalendarEventKind.CARD_DUE,
+                            category = "Credit Card",
+                            isPaid = false
+                        )
                     )
-                )
+                }
             }
         }
         val sortedCycleBills = cycleBillEvents.sortedWith(
@@ -524,7 +615,8 @@ object CashFlowCalendarEngine {
             wantsPercent = wantsPct,
             savingsPercent = savingsPct,
             cycleBillEvents = sortedCycleBills,
-            categoryRollovers = categoryRollovers
+            categoryRollovers = categoryRollovers,
+            usingRealPaycheques = usingRealPaycheques
         )
     }
 

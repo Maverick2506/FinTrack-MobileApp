@@ -71,6 +71,37 @@ object NullableFlexibleDoubleSerializer : KSerializer<Double?> {
     }
 }
 
+/**
+ * Decodes an optional identifier that may arrive as a JSON number (e.g. 42) or string ("42"),
+ * returning null on missing, null, or non-primitive values without failing deserialization.
+ */
+object NullableFlexibleIdSerializer : KSerializer<String?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("NullableFlexibleId", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) {
+            if (encoder is JsonEncoder) encoder.encodeJsonElement(JsonNull) else encoder.encodeString("")
+        } else {
+            encoder.encodeString(value)
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): String? {
+        if (decoder is JsonDecoder) {
+            val elem = decoder.decodeJsonElement()
+            if (elem is JsonNull) return null
+            if (elem is JsonPrimitive) {
+                val raw = elem.content.trim()
+                if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return null
+                return raw
+            }
+            return null
+        }
+        return runCatching { decoder.decodeString() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+    }
+}
+
 @Serializable
 data class HealthResponse(
     val status: String = "ok",
@@ -783,7 +814,18 @@ data class ServerForecastItemDto(
     val name: String? = null,
     @Serializable(with = FlexibleDoubleSerializer::class) val amount: Double = 0.0,
     val type: String? = null,
-    val estimated: Boolean? = null
+    val estimated: Boolean? = null,
+    val statement: Boolean? = null,
+    @Serializable(with = NullableFlexibleIdSerializer::class) val debtId: String? = null,
+    val planned: Boolean? = null
+)
+
+@Serializable
+data class ServerForecastPaySeriesDto(
+    val title: String? = null,
+    val label: String? = null,
+    val cadence: String? = null,
+    @Serializable(with = NullableFlexibleDoubleSerializer::class) val planningAmount: Double? = null
 )
 
 @Serializable
@@ -804,7 +846,8 @@ data class ServerForecastResponseDto(
     val days: List<ServerForecastDayDto>? = null,
     val incomeSource: String? = null,
     @Serializable(with = NullableFlexibleDoubleSerializer::class) val planningAmount: Double? = null,
-    val expectedPayActive: Boolean? = null
+    val expectedPayActive: Boolean? = null,
+    val paySeries: ServerForecastPaySeriesDto? = null
 )
 
 // --- Part 2: End Recurring Series & Bulk Delete ---

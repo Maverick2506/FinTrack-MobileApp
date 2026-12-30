@@ -76,10 +76,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.data.model.Transaction
 import com.example.data.model.TransactionType
 import com.example.data.model.isAdjustment
@@ -92,7 +94,6 @@ import java.io.File
 import java.time.LocalDate
 import com.example.domain.FormatUtils
 import com.example.domain.UpcomingWindow
-import com.example.ui.components.BudgetWarningBanner
 import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.CompactSummaryBar
 import com.example.ui.components.CustomDateRangeDialog
@@ -104,6 +105,7 @@ import com.example.ui.components.MoneyText
 import com.example.ui.components.PrimaryActionButton
 import com.example.ui.components.SecondaryActionButton
 import com.example.ui.components.SummaryMetric
+import com.example.ui.components.formatLedgerTotalsCaption
 import com.example.ui.components.resolveLedgerDateRange
 import com.example.ui.theme.Amber300
 import com.example.ui.theme.AmberSurface
@@ -231,6 +233,19 @@ fun LedgerScreen(
 
     fun toggleTag(tag: String) {
         selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+    }
+
+    val hasNonDateFilter = search.isNotBlank() ||
+        typeFilter != null ||
+        categoryFilter != null ||
+        selectedTags.isNotEmpty() ||
+        hasNotesOnly
+    val totalsCaption = remember(datePreset, resolvedRange, hasNonDateFilter) {
+        formatLedgerTotalsCaption(
+            preset = datePreset,
+            resolvedRange = resolvedRange,
+            hasNonDateFilter = hasNonDateFilter
+        )
     }
 
     val clearedIncome = filtered.filter { it.type == TransactionType.INCOME && it.isPaid && !it.isAdjustment() }.sumOf { it.amount }
@@ -497,42 +512,37 @@ fun LedgerScreen(
             }
         }
 
-        if (uiState.visibleBudgetAlerts.isNotEmpty()) {
-            item {
-                BudgetWarningBanner(
-                    alerts = uiState.visibleBudgetAlerts,
-                    warningThresholdPercent = uiState.budgetWarningThresholdPercent,
-                    notificationsEnabled = uiState.budgetNotificationsEnabled,
-                    hasNotificationPermission = uiState.hasNotificationPermission,
-                    onRequestNotificationPermission = onRequestNotificationPermission,
-                    onReviewBudgets = onNavigateToBudgets,
-                    onDismiss = { viewModel.dismissCurrentBudgetBanner() },
-                    compact = true
-                )
-            }
-        }
-
         // Summary KPI Bar
         item {
-            CompactSummaryBar(
-                items = listOf(
-                    SummaryMetric(
-                        label = "Income",
-                        value = "+${FormatUtils.formatCurrency(clearedIncome, false)}",
-                        valueColor = Emerald400
-                    ),
-                    SummaryMetric(
-                        label = "Expenses",
-                        value = "-${FormatUtils.formatCurrency(clearedExpense, false)}",
-                        valueColor = Rose400
-                    ),
-                    SummaryMetric(
-                        label = "Net Cleared",
-                        value = FormatUtils.formatSignedCurrency(clearedNet, false),
-                        valueColor = if (clearedNet >= 0) Zinc100 else Rose400
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = totalsCaption,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Zinc400,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .testTag("ledger_totals_caption")
+                )
+                CompactSummaryBar(
+                    items = listOf(
+                        SummaryMetric(
+                            label = "Income",
+                            value = "+${FormatUtils.formatCurrency(clearedIncome, false)}",
+                            valueColor = Emerald400
+                        ),
+                        SummaryMetric(
+                            label = "Expenses",
+                            value = "-${FormatUtils.formatCurrency(clearedExpense, false)}",
+                            valueColor = Rose400
+                        ),
+                        SummaryMetric(
+                            label = stringResource(R.string.overview_label_net),
+                            value = FormatUtils.formatSignedCurrency(clearedNet, false),
+                            valueColor = if (clearedNet >= 0) Zinc100 else Rose400
+                        )
                     )
                 )
-            )
+            }
         }
 
         // Search & Clean Collapsible Filter Controls

@@ -56,6 +56,7 @@ import com.example.domain.MorningSummarySchedule
 import com.example.domain.OverviewMonth
 import com.example.domain.OverviewMonthMetrics
 import com.example.domain.OverviewMonthServerSummary
+import com.example.domain.OverviewSummary
 import com.example.domain.PaymentNotificationParser
 import com.example.domain.PaymentParseOutcome
 import com.example.domain.PaymentReminder
@@ -179,6 +180,8 @@ data class FinTrackUiState(
     val dashboardNetBalance: Double? = null,
     val dashboardMonthIncome: Double? = null,
     val dashboardMonthSpending: Double? = null,
+    val analyticsIncome: Double? = null,
+    val analyticsExpenses: Double? = null,
     val forecast: CashForecast = ForecastEngine.compute(FinTrackSettings(), emptyList()),
     val budgetAlerts: List<BudgetAlert> = emptyList(),
     val visibleBudgetAlerts: List<BudgetAlert> = emptyList(),
@@ -186,7 +189,6 @@ data class FinTrackUiState(
     val budgetNotificationsEnabled: Boolean = true,
     val hasNotificationPermission: Boolean = true,
     val paymentReminders: List<PaymentReminder> = emptyList(),
-    val visiblePaymentReminders: List<PaymentReminder> = emptyList(),
     val billRemindersEnabled: Boolean = true,
     val billReminderLeadDays: Int = 3
 )
@@ -226,7 +228,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
     private val _selectedMonth = MutableStateFlow(_currentTorontoMonth.value)
     private val _otherMonthServerSummaries = MutableStateFlow<Map<YearMonth, OverviewMonthServerSummary>>(emptyMap())
     private val _dismissedAlertKeys = MutableStateFlow<Set<String>>(emptySet())
-    private val _dismissedReminderKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _hasNotificationPermission = MutableStateFlow(notificationHelper.hasNotificationPermission())
     private val _isDrainingQueue = MutableStateFlow(false)
     private val _pendingEditSeriesConfirm = MutableStateFlow<PendingEditSeriesConfirm?>(null)
@@ -448,7 +449,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     private data class LocalUiFlags(
         val dismissedAlerts: Set<String>,
-        val dismissedReminders: Set<String>,
         val hasNotificationPermission: Boolean,
         val pendingQueue: List<PendingSyncItem>,
         val isDrainingQueue: Boolean
@@ -456,14 +456,12 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     private val localUiFlagsFlow = combine(
         _dismissedAlertKeys,
-        _dismissedReminderKeys,
         _hasNotificationPermission,
         pendingSyncQueue.items,
         _isDrainingQueue
-    ) { dismissedAlerts, dismissedReminders, hasPerm, pendingQueue, isDraining ->
+    ) { dismissedAlerts, hasPerm, pendingQueue, isDraining ->
         LocalUiFlags(
             dismissedAlerts = dismissedAlerts,
-            dismissedReminders = dismissedReminders,
             hasNotificationPermission = hasPerm,
             pendingQueue = pendingQueue,
             isDrainingQueue = isDraining
@@ -501,7 +499,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             currentTorontoMonth = monthState.currentTorontoMonth,
             otherMonthSummaries = monthState.otherMonthSummaries,
             dismissedKeys = flags.dismissedAlerts,
-            dismissedReminderKeys = flags.dismissedReminders,
             hasNotificationPermission = flags.hasNotificationPermission,
             pendingQueue = flags.pendingQueue,
             isDrainingQueue = flags.isDrainingQueue,
@@ -517,7 +514,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             currentTorontoMonth = _currentTorontoMonth.value,
             otherMonthSummaries = _otherMonthServerSummaries.value,
             dismissedKeys = emptySet(),
-            dismissedReminderKeys = emptySet(),
             hasNotificationPermission = _hasNotificationPermission.value,
             pendingQueue = pendingSyncQueue.snapshot(),
             isDrainingQueue = _isDrainingQueue.value,
@@ -798,11 +794,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         _dismissedAlertKeys.update { it + keys }
     }
 
-    fun dismissCurrentReminderBanner() {
-        val keys = uiState.value.paymentReminders.map { it.reminderKey }.toSet()
-        _dismissedReminderKeys.update { it + keys }
-    }
-
     fun updateBudgetWarningThreshold(percent: Int) {
         repository.updateBudgetWarningThreshold(percent)
         _dismissedAlertKeys.value = emptySet()
@@ -831,7 +822,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
 
     fun updateBillReminderLeadDays(days: Int) {
         repository.updateBillReminderLeadDays(days)
-        _dismissedReminderKeys.value = emptySet()
         billReminderHelper.resetSentHistory()
         notify("Reminding $days day${if (days == 1) "" else "s"} ahead of due dates")
     }
@@ -1387,7 +1377,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         currentTorontoMonth: YearMonth,
         otherMonthSummaries: Map<YearMonth, OverviewMonthServerSummary>,
         dismissedKeys: Set<String>,
-        dismissedReminderKeys: Set<String>,
         hasNotificationPermission: Boolean,
         pendingQueue: List<PendingSyncItem>,
         isDrainingQueue: Boolean,
@@ -1398,11 +1387,15 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
         val trashedTx = snapshot.transactions.filter { it.deletedAt != null }
             .sortedByDescending { it.deletedAt ?: 0L }
 
+        val today = FormatUtils.torontoToday()
         val ymPrefix = month.toString()
         val monthTx = activeTx.filter { it.date.startsWith(ymPrefix) }
+        val countedMonthTx = activeTx.filter {
+            OverviewSummary.countsTowardMonthTotals(tx = it, month = month, today = today)
+        }
 
-        val monthIncome = monthTx.filter { it.type == TransactionType.INCOME && !it.isAdjustment() }.sumOf { it.amount }
-        val monthExpenses = monthTx.filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() }.sumOf { it.amount }
+        val monthIncome = countedMonthTx.filter { it.type == TransactionType.INCOME }.sumOf { it.amount }
+        val monthExpenses = countedMonthTx.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount }
 
         val forecast = if (isSignedIn && parity.serverForecast != null) {
             parity.serverForecast
@@ -1413,7 +1406,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        val today = FormatUtils.torontoToday()
         val upcomingBills = UpcomingWindow.selectOverviewUpcomingBills(
             activeTransactions = activeTx,
             selectedMonth = month,
@@ -1426,29 +1418,21 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             .sortedBy { it.name.lowercase() }
 
         val budgetMap = snapshot.budgets.associate { it.category to it.monthlyLimit }
-        val groupedExpenses = monthTx
-            .filter { it.type == TransactionType.EXPENSE && !it.isAdjustment() && it.amount > 0.0 }
-            .groupBy { it.category }
-
-        val spendingByCategory = groupedExpenses.entries
-            .map { (cat, txList) ->
-                val totalAmt = txList.sumOf { it.amount }
-                CategorySpendingItem(
-                    category = cat,
-                    amount = totalAmt,
-                    budgetLimit = budgetMap[cat],
-                    transactionCount = txList.size,
-                    transactions = txList.sortedWith(
-                        compareByDescending<Transaction> { it.amount }.thenByDescending { it.date }
-                    )
-                )
-            }
-            .sortedByDescending { it.amount }
+        val spendingByCategory = OverviewSummary.groupCategorySpending(countedMonthTx).map { net ->
+            CategorySpendingItem(
+                category = net.category,
+                amount = net.amount,
+                budgetLimit = budgetMap[net.category],
+                transactionCount = net.transactionCount,
+                transactions = net.transactions
+            )
+        }
 
         val sixMonthTrends = (5 downTo 0).map { offset ->
             val ym = month.minusMonths(offset.toLong())
-            val prefix = ym.toString()
-            val txInM = activeTx.filter { it.date.startsWith(prefix) && !it.isAdjustment() }
+            val txInM = activeTx.filter {
+                OverviewSummary.countsTowardMonthTotals(tx = it, month = ym, today = today)
+            }
             MonthlyTrendPoint(
                 yearMonth = ym,
                 label = ym.month.name.take(3).lowercase().replaceFirstChar { it.uppercaseChar() },
@@ -1470,7 +1454,8 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             transactions = activeTx,
             budgets = snapshot.budgets,
             yearMonth = month,
-            warningThresholdPercent = threshold
+            warningThresholdPercent = threshold,
+            today = today
         )
         val visibleAlerts = budgetAlerts.filterNot { it.alertKey in dismissedKeys }
 
@@ -1480,7 +1465,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             creditCards = snapshot.creditCards,
             leadDays = leadDays
         )
-        val visibleReminders = paymentReminders.filterNot { it.reminderKey in dismissedReminderKeys }
 
         val reviewList = if (isSignedIn) {
             (parity.reviewTransactions ?: activeTx.filter { it.needsReview })
@@ -1504,6 +1488,27 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             )
         } else {
             null
+        }
+
+        val currentServerIncome = if (summaryMatchesCurrentMonth) {
+            snapshot.dashboardMonthIncome?.takeIf { it.isFinite() }
+        } else {
+            null
+        }
+        val currentServerSpending = if (summaryMatchesCurrentMonth) {
+            snapshot.dashboardMonthSpending?.takeIf { it.isFinite() }
+        } else {
+            null
+        }
+        val analyticsIncome = if (isSignedIn && month == currentTorontoMonth) {
+            currentServerIncome
+        } else {
+            monthIncome
+        }
+        val analyticsExpenses = if (isSignedIn && month == currentTorontoMonth) {
+            currentServerSpending
+        } else {
+            monthExpenses
         }
 
         return FinTrackUiState(
@@ -1545,8 +1550,10 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             totalCardBalances = totalCards,
             netWorth = netWorth,
             dashboardNetBalance = if (isSignedIn) snapshot.dashboardNetBalance else null,
-            dashboardMonthIncome = if (summaryMatchesCurrentMonth) snapshot.dashboardMonthIncome else null,
-            dashboardMonthSpending = if (summaryMatchesCurrentMonth) snapshot.dashboardMonthSpending else null,
+            dashboardMonthIncome = currentServerIncome,
+            dashboardMonthSpending = currentServerSpending,
+            analyticsIncome = analyticsIncome,
+            analyticsExpenses = analyticsExpenses,
             forecast = forecast,
             budgetAlerts = budgetAlerts,
             visibleBudgetAlerts = visibleAlerts,
@@ -1554,7 +1561,6 @@ class FinTrackViewModel(application: Application) : AndroidViewModel(application
             budgetNotificationsEnabled = snapshot.settings.budgetNotificationsEnabled,
             hasNotificationPermission = hasNotificationPermission,
             paymentReminders = paymentReminders,
-            visiblePaymentReminders = visibleReminders,
             billRemindersEnabled = snapshot.settings.billRemindersEnabled,
             billReminderLeadDays = leadDays
         )

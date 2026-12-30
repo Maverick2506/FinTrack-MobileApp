@@ -78,27 +78,20 @@ import androidx.compose.material.icons.outlined.Repeat
 import com.example.R
 import com.example.data.model.Transaction
 import com.example.data.remote.SubscriptionSuggestion
-import com.example.domain.CashFlowCalendarEngine
-import com.example.domain.ForecastDayPoint
 import com.example.domain.FormatUtils
 import com.example.domain.OverviewMonth
 import com.example.domain.OverviewMonthMetrics
 import com.example.domain.OverviewMonthRelation
-import com.example.domain.UpcomingWindow
+import com.example.domain.OverviewSummary
 import com.example.ui.components.AmountActionDialog
 import com.example.ui.components.AnimatedCurrencyText
 import com.example.ui.components.AnimatedMonthLabel
-import com.example.ui.components.BudgetWarningBanner
 import com.example.ui.components.CashFlowForecastChart
-import com.example.ui.components.CategoryIconBadge
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ExpectedPayDialog
 import com.example.ui.components.ExpenseCategoryBreakdownCard
-import com.example.ui.components.FinTrackProgressBar
 import com.example.ui.components.GlassPanel
 import com.example.ui.components.MoneyText
 import com.example.ui.components.StaggeredEntryContainer
-import com.example.ui.components.UpcomingRemindersBanner
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.AmberBorder
 import com.example.ui.theme.AmberSurface
@@ -147,8 +140,77 @@ fun DashboardScreen(
     onIgnorePaymentPrompt: (String) -> Unit = {},
     onIgnoreAllPaymentPrompts: () -> Unit = {}
 ) {
+    DashboardScreenContent(
+        uiState = uiState,
+        connectionState = connectionState,
+        advisorState = advisorState,
+        onPrevMonth = { viewModel.prevMonth() },
+        onNextMonth = { viewModel.nextMonth() },
+        onResetToCurrentMonth = { viewModel.resetToCurrentMonth() },
+        onSyncFromBackend = { viewModel.syncFromBackend() },
+        onLoadSampleWorkspace = { viewModel.loadSampleWorkspace() },
+        onMarkTransactionPaid = { viewModel.markTransactionPaid(it) },
+        onAcceptSubscriptionSuggestion = { viewModel.acceptSubscriptionSuggestion(it) },
+        onDismissSubscriptionSuggestion = { viewModel.dismissSubscriptionSuggestion(it) },
+        onLoadFinancialAdvice = { force -> viewModel.loadFinancialAdvice(force = force) },
+        onSyncCheckingBalance = { viewModel.syncCheckingBalance(it) },
+        onUpdateForecastBuffer = { viewModel.updateForecastBuffer(it) },
+        onSendPendingQueueNow = { viewModel.sendPendingQueueNow() },
+        onDiscardPendingQueueItem = { viewModel.discardPendingQueueItem(it) },
+        onOpenAddTransaction = onOpenAddTransaction,
+        onNavigateToReports = onNavigateToReports,
+        onNavigateToSpendingBreakdown = onNavigateToSpendingBreakdown,
+        onNavigateToSavings = onNavigateToSavings,
+        onNavigateToCards = onNavigateToCards,
+        onNavigateToDebts = onNavigateToDebts,
+        onNavigateToAdvisor = onNavigateToAdvisor,
+        onNavigateToSubscriptions = onNavigateToSubscriptions,
+        onNavigateToNetWorth = onNavigateToNetWorth,
+        onNavigateToCalendar = onNavigateToCalendar,
+        onOpenBackendLogin = onOpenBackendLogin,
+        pendingPaymentPrompts = pendingPaymentPrompts,
+        onRecordPaymentPrompt = onRecordPaymentPrompt,
+        onIgnorePaymentPrompt = onIgnorePaymentPrompt,
+        onIgnoreAllPaymentPrompts = onIgnoreAllPaymentPrompts
+    )
+}
+
+@Composable
+internal fun DashboardScreenContent(
+    uiState: FinTrackUiState,
+    connectionState: BackendConnectionState,
+    advisorState: AdvisorUiState = AdvisorUiState(),
+    today: java.time.LocalDate = FormatUtils.torontoToday(),
+    onPrevMonth: () -> Unit = {},
+    onNextMonth: () -> Unit = {},
+    onResetToCurrentMonth: () -> Unit = {},
+    onSyncFromBackend: () -> Unit = {},
+    onLoadSampleWorkspace: () -> Unit = {},
+    onMarkTransactionPaid: (String) -> Unit = {},
+    onAcceptSubscriptionSuggestion: (SubscriptionSuggestion) -> Unit = {},
+    onDismissSubscriptionSuggestion: (SubscriptionSuggestion) -> Unit = {},
+    onLoadFinancialAdvice: (Boolean) -> Unit = {},
+    onSyncCheckingBalance: (Double) -> Unit = {},
+    onUpdateForecastBuffer: (Double) -> Unit = {},
+    onSendPendingQueueNow: () -> Unit = {},
+    onDiscardPendingQueueItem: (String) -> Unit = {},
+    onOpenAddTransaction: (Transaction?) -> Unit = {},
+    onNavigateToReports: () -> Unit = {},
+    onNavigateToSpendingBreakdown: () -> Unit = {},
+    onNavigateToSavings: () -> Unit = {},
+    onNavigateToCards: () -> Unit = {},
+    onNavigateToDebts: () -> Unit = {},
+    onNavigateToAdvisor: () -> Unit = {},
+    onNavigateToSubscriptions: () -> Unit = {},
+    onNavigateToNetWorth: () -> Unit = {},
+    onNavigateToCalendar: () -> Unit = {},
+    onOpenBackendLogin: () -> Unit = {},
+    pendingPaymentPrompts: List<com.example.data.PendingPaymentPrompt> = emptyList(),
+    onRecordPaymentPrompt: (com.example.data.PendingPaymentPrompt) -> Unit = {},
+    onIgnorePaymentPrompt: (String) -> Unit = {},
+    onIgnoreAllPaymentPrompts: () -> Unit = {}
+) {
     var showSyncChecking by remember { mutableStateOf(false) }
-    var showExpectedPay by remember { mutableStateOf(false) }
     var showEditBuffer by remember { mutableStateOf(false) }
     var showPendingQueueDialog by remember { mutableStateOf(false) }
     var discardConfirmItem by remember { mutableStateOf<com.example.data.PendingSyncItem?>(null) }
@@ -173,19 +235,14 @@ fun DashboardScreen(
         uiState.snapshot.settings.investmentAccounts.isNotEmpty() ||
         uiState.checkingBalance != 0.0
 
-    val topBudgets = remember(uiState.spendingByCategory) {
-        uiState.spendingByCategory
-            .filter { (it.budgetLimit ?: 0.0) > 0.0 }
-            .sortedByDescending { it.amount / (it.budgetLimit ?: 1.0) }
-            .take(3)
-    }
-
-    val payPlan = remember(uiState.snapshot) {
-        CashFlowCalendarEngine.buildPaychequePlan(uiState.snapshot)
-    }
+    val isCurrentMonthNetBalanceLoading = connectionState.authMode == AuthMode.CONNECTED &&
+        connectionState.isSyncing &&
+        uiState.dashboardNetBalance == null
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("overview_lazy_column"),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
@@ -196,11 +253,9 @@ fun DashboardScreen(
                 OverviewMonthBar(
                     selectedMonth = uiState.selectedMonth,
                     isCurrentMonth = isCurrentMonth,
-                    hasExpectedPay = uiState.snapshot.settings.expectedPayAmount != null,
-                    onPrevMonth = { viewModel.prevMonth() },
-                    onNextMonth = { viewModel.nextMonth() },
-                    onResetToCurrentMonth = { viewModel.resetToCurrentMonth() },
-                    onEditExpectedPay = { showExpectedPay = true }
+                    onPrevMonth = onPrevMonth,
+                    onNextMonth = onNextMonth,
+                    onResetToCurrentMonth = onResetToCurrentMonth
                 )
 
                 // Sync & Alert Banners (only visible when active)
@@ -287,50 +342,9 @@ fun DashboardScreen(
                                 color = Rose400,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = { viewModel.syncFromBackend() }) {
+                            TextButton(onClick = onSyncFromBackend) {
                                 Text("Retry", style = MaterialTheme.typography.labelMedium, color = Zinc100)
                             }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = uiState.visibleBudgetAlerts.isNotEmpty(),
-                    enter = fadeIn(tween(220)) + expandVertically(),
-                    exit = fadeOut(tween(180)) + shrinkVertically()
-                ) {
-                    if (uiState.visibleBudgetAlerts.isNotEmpty()) {
-                        Box(modifier = Modifier.padding(top = 10.dp)) {
-                            BudgetWarningBanner(
-                                alerts = uiState.visibleBudgetAlerts,
-                                warningThresholdPercent = uiState.budgetWarningThresholdPercent,
-                                notificationsEnabled = uiState.budgetNotificationsEnabled,
-                                hasNotificationPermission = uiState.hasNotificationPermission,
-                                onRequestNotificationPermission = onRequestNotificationPermission,
-                                onReviewBudgets = onNavigateToReports,
-                                onDismiss = { viewModel.dismissCurrentBudgetBanner() }
-                            )
-                        }
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = isCurrentMonth && uiState.visiblePaymentReminders.isNotEmpty(),
-                    enter = fadeIn(tween(220)) + expandVertically(),
-                    exit = fadeOut(tween(180)) + shrinkVertically()
-                ) {
-                    if (isCurrentMonth && uiState.visiblePaymentReminders.isNotEmpty()) {
-                        Box(modifier = Modifier.padding(top = 10.dp)) {
-                            UpcomingRemindersBanner(
-                                reminders = uiState.visiblePaymentReminders,
-                                leadDays = uiState.billReminderLeadDays,
-                                remindersEnabled = uiState.billRemindersEnabled,
-                                hasNotificationPermission = uiState.hasNotificationPermission,
-                                onMarkPaid = { viewModel.markTransactionPaid(it) },
-                                onRequestNotificationPermission = onRequestNotificationPermission,
-                                onManageReminders = onNavigateToSubscriptions,
-                                onDismiss = { viewModel.dismissCurrentReminderBanner() }
-                            )
                         }
                     }
                 }
@@ -354,22 +368,19 @@ fun DashboardScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Wealthsimple-style Borderless Hero Balance + Net Balance
+                // Wealthsimple-style Borderless Hero (Safe to spend for current month; Net + Net balance for other months)
                 OverviewHeroAndNetBalance(
                     selectedMonth = uiState.selectedMonth,
                     currentTorontoMonth = uiState.currentTorontoMonth,
                     forecast = forecast,
-                    expectedPayAmount = uiState.snapshot.settings.expectedPayAmount,
-                    currentMonthNetBalance = uiState.dashboardNetBalance,
-                    isCurrentMonthNetBalanceLoading = connectionState.authMode == AuthMode.CONNECTED &&
-                        connectionState.isSyncing &&
-                        uiState.dashboardNetBalance == null,
+                    checkingBalance = uiState.checkingBalance,
+                    today = today,
                     otherMonthMetrics = otherMonthMetrics
                 )
 
                 Spacer(Modifier.height(16.dp))
 
-                // Clean Wealthsimple Action Pill Row
+                // Clean Action Pill Row: Add / Calendar / Sync
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -380,16 +391,16 @@ fun DashboardScreen(
                         primary = true,
                         onClick = { onOpenAddTransaction(null) },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.95f)
                             .testTag("dashboard_add_transaction_button")
                     )
                     HeroPillAction(
-                        label = if (payPlan.daysRemaining > 0) "${payPlan.daysRemaining}d plan" else "Calendar",
+                        label = stringResource(R.string.overview_action_calendar),
                         icon = Icons.Outlined.CalendarMonth,
                         primary = false,
                         onClick = onNavigateToCalendar,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.15f)
                             .testTag("dashboard_calendar_shortcut_card")
                     )
                     HeroPillAction(
@@ -398,25 +409,9 @@ fun DashboardScreen(
                         primary = false,
                         onClick = { showSyncChecking = true },
                         modifier = Modifier
-                            .weight(0.9f)
+                            .weight(0.95f)
                             .testTag("sync_checking_button")
                     )
-                }
-            }
-        }
-
-        // Subscription Suggestions (Part 4.2 — when signed in)
-        if (connectionState.authMode == AuthMode.CONNECTED && uiState.subscriptionSuggestions.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeader(title = "Make this a subscription?")
-                    uiState.subscriptionSuggestions.forEach { suggestion ->
-                        SubscriptionSuggestionCard(
-                            suggestion = suggestion,
-                            onAccept = { viewModel.acceptSubscriptionSuggestion(suggestion) },
-                            onDismiss = { viewModel.dismissSubscriptionSuggestion(suggestion) }
-                        )
-                    }
                 }
             }
         }
@@ -436,15 +431,50 @@ fun DashboardScreen(
                     actionLabel = if (isOffline) "Sign In to Backend" else "Add Transaction",
                     onAction = { if (isOffline) onOpenBackendLogin() else onOpenAddTransaction(null) },
                     secondaryActionLabel = if (isOffline) "Load Sample" else null,
-                    onSecondaryAction = if (isOffline) ({ viewModel.loadSampleWorkspace() }) else null,
+                    onSecondaryAction = if (isOffline) onLoadSampleWorkspace else null,
                     testTag = "empty_dashboard_add_button"
                 )
             }
         }
 
-        // Unified Wealthsimple "Accounts" List Card (replaces 4 boxed Bento cards + duplicate bottom links)
+        // Due by payday (right under the buttons)
         item {
-            StaggeredEntryContainer(index = 0) {
+            OverviewDueBillsCard(
+                bills = uiState.upcomingBills,
+                selectedMonth = uiState.selectedMonth,
+                currentTorontoMonth = uiState.currentTorontoMonth,
+                nextPaydayIso = forecast.nextPayday,
+                today = today,
+                onEditBill = { onOpenAddTransaction(it) },
+                onMarkPaid = onMarkTransactionPaid
+            )
+        }
+
+        // Current-month card (In / Out / Net + Net balance with previous month; current month only)
+        if (isCurrentMonth) {
+            item {
+                StaggeredEntryContainer(index = 0) {
+                    val cashFlowDisplay = resolveHomeMonthlyCashFlow(
+                        isSignedIn = connectionState.authMode == AuthMode.CONNECTED,
+                        selectedMonth = uiState.selectedMonth,
+                        currentTorontoMonth = uiState.currentTorontoMonth,
+                        snapshot = uiState.snapshot,
+                        localMonthIncome = uiState.monthIncome,
+                        localMonthExpenses = uiState.monthExpenses
+                    )
+                    OverviewCurrentMonthCard(
+                        selectedMonth = uiState.selectedMonth,
+                        cashFlow = cashFlowDisplay,
+                        netBalance = uiState.dashboardNetBalance,
+                        isNetBalanceLoading = isCurrentMonthNetBalanceLoading
+                    )
+                }
+            }
+        }
+
+        // Unified "Accounts" List Card
+        item {
+            StaggeredEntryContainer(index = 1) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(title = "Accounts")
                     GlassPanel(
@@ -471,7 +501,11 @@ fun DashboardScreen(
                             icon = Icons.Outlined.Savings,
                             iconTint = Emerald400,
                             title = "Savings",
-                            subtitle = "${uiState.snapshot.savingsGoals.size} active goals",
+                            subtitle = OverviewSummary.countLabel(
+                                uiState.snapshot.savingsGoals.size,
+                                singular = "active goal",
+                                plural = "active goals"
+                            ),
                             amount = uiState.totalSavings,
                             amountColor = Emerald400,
                             onClick = onNavigateToSavings,
@@ -482,7 +516,11 @@ fun DashboardScreen(
                             icon = Icons.Outlined.CreditCard,
                             iconTint = Violet400,
                             title = "Credit Cards",
-                            subtitle = "${uiState.snapshot.creditCards.size} cards",
+                            subtitle = OverviewSummary.countLabel(
+                                uiState.snapshot.creditCards.size,
+                                singular = "card",
+                                plural = "cards"
+                            ),
                             amount = uiState.totalCardBalances,
                             amountColor = Zinc100,
                             onClick = onNavigateToCards,
@@ -494,7 +532,11 @@ fun DashboardScreen(
                             icon = Icons.Outlined.AccountBalance,
                             iconTint = Zinc400,
                             title = "Active Debt",
-                            subtitle = "$activeDebtCount accounts",
+                            subtitle = OverviewSummary.countLabel(
+                                activeDebtCount,
+                                singular = "account",
+                                plural = "accounts"
+                            ),
                             amount = uiState.totalActiveDebt,
                             amountColor = Zinc100,
                             onClick = onNavigateToDebts,
@@ -505,228 +547,23 @@ fun DashboardScreen(
             }
         }
 
-        // Clean Monthly Cash Flow Strip (current month only; other months show In/Out in the hero)
-        if (isCurrentMonth) {
+        // Subscription Suggestions (when signed in)
+        if (connectionState.authMode == AuthMode.CONNECTED && uiState.subscriptionSuggestions.isNotEmpty()) {
             item {
-                StaggeredEntryContainer(index = 1) {
-                    val cashFlowDisplay = resolveHomeMonthlyCashFlow(
-                        isSignedIn = connectionState.authMode == AuthMode.CONNECTED,
-                        selectedMonth = uiState.selectedMonth,
-                        currentTorontoMonth = uiState.currentTorontoMonth,
-                        snapshot = uiState.snapshot,
-                        localMonthIncome = uiState.monthIncome,
-                        localMonthExpenses = uiState.monthExpenses
-                    )
-                    val displayIncome = cashFlowDisplay.income
-                    val displayExpenses = cashFlowDisplay.expenses
-                    val displayNet = cashFlowDisplay.net
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SectionHeader(title = "${FormatUtils.formatYearMonthShort(uiState.selectedMonth)} cash flow")
-                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Income", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                    Spacer(Modifier.height(4.dp))
-                                    if (displayIncome != null) {
-                                        AnimatedCurrencyText(
-                                            amount = kotlin.math.abs(displayIncome),
-                                            prefix = "+",
-                                            showCents = false,
-                                            color = Emerald400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_income_value")
-                                        )
-                                    } else {
-                                        MoneyText(
-                                            text = "—",
-                                            color = Zinc400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_income_value")
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Expenses", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                    Spacer(Modifier.height(4.dp))
-                                    if (displayExpenses != null) {
-                                        AnimatedCurrencyText(
-                                            amount = kotlin.math.abs(displayExpenses),
-                                            prefix = "-",
-                                            showCents = false,
-                                            color = Rose400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
-                                        )
-                                    } else {
-                                        MoneyText(
-                                            text = "—",
-                                            color = Zinc400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                                    Text("Net", style = MaterialTheme.typography.bodySmall, color = Zinc500)
-                                    Spacer(Modifier.height(4.dp))
-                                    if (displayNet != null) {
-                                        AnimatedCurrencyText(
-                                            amount = displayNet,
-                                            signed = true,
-                                            showCents = false,
-                                            color = if (displayNet >= 0) Zinc100 else Rose400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_net_value")
-                                        )
-                                    } else {
-                                        MoneyText(
-                                            text = "—",
-                                            color = Zinc400,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            modifier = Modifier.testTag("dashboard_cashflow_net_value")
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(title = "Make this a subscription?")
+                    uiState.subscriptionSuggestions.forEach { suggestion ->
+                        SubscriptionSuggestionCard(
+                            suggestion = suggestion,
+                            onAccept = { onAcceptSubscriptionSuggestion(suggestion) },
+                            onDismiss = { onDismissSubscriptionSuggestion(suggestion) }
+                        )
                     }
                 }
             }
         }
 
-        // Upcoming Bills (clean rows with single checkmark action — tap row to edit/delete)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionHeader(
-                    title = "Upcoming bills",
-                    actionLabel = if (uiState.upcomingBills.isNotEmpty()) "${uiState.upcomingBills.size} unpaid" else null,
-                    onAction = onNavigateToCalendar
-                )
-                GlassPanel(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = if (uiState.upcomingBills.isEmpty()) PaddingValues(18.dp) else PaddingValues(vertical = 4.dp)
-                ) {
-                    if (uiState.upcomingBills.isEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.EventAvailable,
-                                contentDescription = null,
-                                tint = Emerald400,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            val emptyBillsCopy = if (isCurrentMonth) {
-                                stringResource(R.string.overview_all_bills_paid_this_month)
-                            } else {
-                                stringResource(
-                                    R.string.overview_no_unpaid_bills_in_month,
-                                    OverviewMonth.monthDisplayName(uiState.selectedMonth)
-                                )
-                            }
-                            Text(
-                                text = emptyBillsCopy,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Zinc400,
-                                modifier = Modifier.testTag("overview_upcoming_bills_empty")
-                            )
-                        }
-                    } else {
-                        val today = FormatUtils.torontoToday()
-                        val todayStr = today.toString()
-                        uiState.upcomingBills.forEachIndexed { idx, bill ->
-                            val isOverdue = bill.date < todayStr
-                            val dueDateLabel = UpcomingWindow.formatDueDate(bill.date, today)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenAddTransaction(bill) }
-                                    .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CategoryIconBadge(category = bill.category, type = bill.type, size = 36.dp)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = bill.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = Zinc100,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (isOverdue) {
-                                            Text(
-                                                text = "Overdue",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Rose400,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(RoseSurface)
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = if (bill.accountName.isNotBlank()) "$dueDateLabel · " else dueDateLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Zinc500,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        if (bill.accountName.isNotBlank()) {
-                                            Text(
-                                                text = bill.accountName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = Zinc500,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                MoneyText(
-                                    text = FormatUtils.formatCurrency(bill.amount),
-                                    color = Zinc100,
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                IconButton(
-                                    onClick = { viewModel.markTransactionPaid(bill.id) },
-                                    modifier = Modifier.testTag("mark_bill_paid_${bill.id}")
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.Check,
-                                        contentDescription = "Mark ${bill.name} paid",
-                                        tint = Emerald400,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (idx < uiState.upcomingBills.lastIndex) {
-                                InsetRowDivider()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Visual Expense Breakdown Chart
+        // Spending and budgets (combined category chart + budget limits)
         item {
             StaggeredEntryContainer(index = 2) {
                 ExpenseCategoryBreakdownCard(
@@ -735,6 +572,7 @@ fun DashboardScreen(
                     monthLabel = FormatUtils.formatYearMonthShort(uiState.selectedMonth),
                     warningThresholdPercent = uiState.budgetWarningThresholdPercent,
                     compact = true,
+                    title = stringResource(R.string.label_spending_and_budgets),
                     onEditTransaction = { onOpenAddTransaction(it) },
                     onAddExpense = { onOpenAddTransaction(null) },
                     onOpenFullBreakdown = onNavigateToSpendingBreakdown
@@ -742,57 +580,8 @@ fun DashboardScreen(
             }
         }
 
-        // Top Category Budgets
-        if (topBudgets.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeader(
-                        title = "Budgets",
-                        actionLabel = "View all",
-                        onAction = onNavigateToReports
-                    )
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            topBudgets.forEach { item ->
-                                val limit = item.budgetLimit ?: 1.0
-                                val pct = (item.amount / limit) * 100.0
-                                val barColor = when {
-                                    pct >= 100.0 -> Rose400
-                                    pct >= uiState.budgetWarningThresholdPercent -> Amber400
-                                    else -> Emerald400
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = item.category,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Zinc100
-                                        )
-                                        Text(
-                                            text = "${FormatUtils.formatCurrency(item.amount, false)} / ${FormatUtils.formatCurrency(limit, false)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Zinc400
-                                        )
-                                    }
-                                    FinTrackProgressBar(progress = (pct / 100.0).toFloat(), color = barColor)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 60-Day Cash Flow Forecast Chart + Upcoming Forecast Items
+        // 60-Day Cash Flow Forecast Chart (tapping chart opens Calendar)
         item {
-            var showAllForecastDays by remember { mutableStateOf(false) }
-            val activeForecastDays = remember(forecast.days) {
-                forecast.days.filter { it.items.isNotEmpty() }
-            }
             StaggeredEntryContainer(index = 3) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(
@@ -801,7 +590,13 @@ fun DashboardScreen(
                         onAction = { showEditBuffer = true },
                         actionTestTag = "edit_buffer_button"
                     )
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                    GlassPanel(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onNavigateToCalendar)
+                            .testTag("dashboard_forecast_chart_card")
+                    ) {
                         CashFlowForecastChart(
                             days = forecast.days,
                             buffer = forecast.buffer,
@@ -823,41 +618,6 @@ fun DashboardScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Amber400
                             )
-                        }
-
-                        if (activeForecastDays.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
-                            HorizontalDivider(color = GlassBorder)
-                            Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Upcoming cash events",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Zinc400
-                                )
-                                if (activeForecastDays.size > 4) {
-                                    TextButton(
-                                        onClick = { showAllForecastDays = !showAllForecastDays },
-                                        modifier = Modifier.testTag("toggle_forecast_days_button")
-                                    ) {
-                                        Text(
-                                            text = if (showAllForecastDays) "Show less" else "Show all (${activeForecastDays.size})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Emerald400
-                                        )
-                                    }
-                                }
-                            }
-                            val visibleDays = if (showAllForecastDays) activeForecastDays else activeForecastDays.take(4)
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                visibleDays.forEach { dayPoint ->
-                                    ForecastDayItemsSummaryBlock(dayPoint = dayPoint)
-                                }
-                            }
                         }
                     }
                 }
@@ -909,7 +669,7 @@ fun DashboardScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(
-                                onClick = { viewModel.loadFinancialAdvice(force = advice != null) },
+                                onClick = { onLoadFinancialAdvice(advice != null) },
                                 enabled = !advisorState.isLoadingAdvice,
                                 modifier = Modifier.testTag("fetch_financial_advice_button")
                             ) {
@@ -989,7 +749,7 @@ fun DashboardScreen(
             initialAmount = "%.2f".format(uiState.checkingBalance),
             allowZero = true,
             onDismiss = { showSyncChecking = false },
-            onConfirm = { viewModel.syncCheckingBalance(it) }
+            onConfirm = onSyncCheckingBalance
         )
     }
 
@@ -1001,17 +761,7 @@ fun DashboardScreen(
             initialAmount = "%.0f".format(forecast.buffer),
             allowZero = true,
             onDismiss = { showEditBuffer = false },
-            onConfirm = { viewModel.updateForecastBuffer(it) }
-        )
-    }
-
-    if (showExpectedPay) {
-        ExpectedPayDialog(
-            currentAmount = uiState.snapshot.settings.expectedPayAmount,
-            currentCadence = uiState.snapshot.settings.expectedPayCadence,
-            currentNextDate = uiState.snapshot.settings.expectedPayNextDate,
-            onDismiss = { showExpectedPay = false },
-            onSave = { amt, cadence, date -> viewModel.updateExpectedPay(amt, cadence, date) }
+            onConfirm = onUpdateForecastBuffer
         )
     }
 
@@ -1082,7 +832,7 @@ fun DashboardScreen(
                                 ) {
                                     TextButton(
                                         enabled = !uiState.isDrainingQueue,
-                                        onClick = { viewModel.sendPendingQueueNow() }
+                                        onClick = onSendPendingQueueNow
                                     ) {
                                         Text("Send now", color = Emerald400)
                                     }
@@ -1103,7 +853,7 @@ fun DashboardScreen(
                 confirmButton = {
                     TextButton(
                         enabled = !uiState.isDrainingQueue,
-                        onClick = { viewModel.sendPendingQueueNow() }
+                        onClick = onSendPendingQueueNow
                     ) {
                         Text(if (uiState.isDrainingQueue) "Syncing…" else "Send now", color = Emerald400)
                     }
@@ -1133,7 +883,7 @@ fun DashboardScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.discardPendingQueueItem(item.clientRef)
+                        onDiscardPendingQueueItem(item.clientRef)
                         discardConfirmItem = null
                     }
                 ) {
@@ -1195,7 +945,7 @@ private fun HeroPillAction(
     val fg = if (primary) Zinc950 else Zinc100
     Surface(
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .then(if (!primary) Modifier.border(0.75.dp, GlassBorder, RoundedCornerShape(999.dp)) else Modifier)
             .clickable { onClick() },
@@ -1203,7 +953,7 @@ private fun HeroPillAction(
         shape = RoundedCornerShape(999.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1213,7 +963,7 @@ private fun HeroPillAction(
                 tint = fg,
                 modifier = Modifier.size(16.dp)
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
@@ -1300,69 +1050,386 @@ private fun InsetRowDivider() {
 }
 
 @Composable
-private fun ForecastDayItemsSummaryBlock(dayPoint: ForecastDayPoint) {
+internal fun OverviewDueBillsCard(
+    bills: List<Transaction>,
+    selectedMonth: java.time.YearMonth,
+    currentTorontoMonth: java.time.YearMonth,
+    nextPaydayIso: String?,
+    today: java.time.LocalDate = FormatUtils.torontoToday(),
+    onEditBill: (Transaction) -> Unit,
+    onMarkPaid: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isCurrentMonth = OverviewMonth.isCurrentMonth(selectedMonth, currentTorontoMonth)
+    val model = remember(bills, selectedMonth, currentTorontoMonth, nextPaydayIso, today) {
+        OverviewSummary.buildDueBillsSection(
+            bills = bills,
+            selectedMonth = selectedMonth,
+            currentMonth = currentTorontoMonth,
+            nextPaydayIso = nextPaydayIso,
+            today = today
+        )
+    }
+    val sectionTitle = when {
+        !isCurrentMonth -> stringResource(
+            R.string.overview_bills_in_month,
+            OverviewMonth.monthDisplayName(selectedMonth)
+        )
+        OverviewSummary.hasKnownPayday(nextPaydayIso, today) -> stringResource(R.string.overview_due_by_payday)
+        else -> stringResource(R.string.overview_due_next_14_days)
+    }
+    var expanded by remember(selectedMonth) { mutableStateOf(false) }
+
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Zinc900)
-            .border(0.75.dp, GlassBorder, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = FormatUtils.formatShortDate(dayPoint.date),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = Zinc300
-            )
-            Text(
-                text = "Bal ${FormatUtils.formatCurrency(dayPoint.balance, showCents = false)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (dayPoint.balance < 0.0) Rose400 else Zinc500
-            )
-        }
-        dayPoint.items.forEach { item ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        SectionHeader(title = sectionTitle)
+        if (bills.isEmpty()) {
+            GlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("overview_due_bills_card"),
+                contentPadding = PaddingValues(18.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Zinc100,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                    Icon(
+                        Icons.Outlined.EventAvailable,
+                        contentDescription = null,
+                        tint = Emerald400,
+                        modifier = Modifier.size(20.dp)
                     )
-                    if (item.estimated) {
+                    val emptyBillsCopy = if (isCurrentMonth) {
+                        stringResource(R.string.overview_all_bills_paid_this_month)
+                    } else {
+                        stringResource(
+                            R.string.overview_no_unpaid_bills_in_month,
+                            OverviewMonth.monthDisplayName(selectedMonth)
+                        )
+                    }
+                    Text(
+                        text = emptyBillsCopy,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Zinc400,
+                        modifier = Modifier.testTag("overview_upcoming_bills_empty")
+                    )
+                }
+            }
+        } else {
+            GlassPanel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("overview_due_bills_card"),
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AutoFitSingleLineMoneyText(
+                            text = FormatUtils.formatCurrency(model.totalAmount),
+                            color = Zinc100,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            minFontSizeSp = 15f,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("due_bills_total_amount")
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Est.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Amber400
+                            text = model.countLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Zinc400,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.testTag("due_bills_count_label")
+                        )
+                    }
+                    if (model.accountSplitLine.isNotBlank()) {
+                        Text(
+                            text = model.accountSplitLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Zinc400,
+                            modifier = Modifier.testTag("due_bills_account_split")
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                MoneyText(
-                    text = FormatUtils.formatSignedCurrency(item.amount),
-                    color = if (item.amount >= 0.0) Emerald400 else Rose400,
-                    style = MaterialTheme.typography.labelMedium
+
+                HorizontalDivider(color = GlassBorder)
+
+                val visibleGroups = if (expanded) model.allGroups else model.collapsedGroups
+                visibleGroups.forEach { group ->
+                    val groupHeaderText = if (group.isOverdue) {
+                        stringResource(R.string.overview_overdue)
+                    } else {
+                        group.header
+                    }
+                    Text(
+                        text = groupHeaderText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (group.isOverdue) Rose400 else Zinc400,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                            .testTag("due_bill_group_${group.key}")
+                    )
+                    group.rows.forEachIndexed { rowIdx, rowModel ->
+                        val bill = rowModel.transaction
+                        val subtitle = listOfNotNull(rowModel.overdueDateLabel, rowModel.accountSubtitle)
+                            .joinToString(" · ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { onEditBill(bill) }
+                                .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                .testTag("due_bill_row_${bill.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = bill.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Zinc100,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (rowModel.isOverdue) Rose400 else Zinc500,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            MoneyText(
+                                text = FormatUtils.formatCurrency(bill.amount),
+                                color = Zinc100,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            IconButton(
+                                onClick = { onMarkPaid(bill.id) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("mark_bill_paid_${bill.id}")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Check,
+                                    contentDescription = "Mark ${bill.name} paid",
+                                    tint = Emerald400,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (rowIdx < group.rows.lastIndex) {
+                            InsetRowDivider()
+                        }
+                    }
+                }
+
+                if (model.hiddenCount > 0) {
+                    HorizontalDivider(color = GlassBorder)
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("due_bills_toggle_more_button")
+                    ) {
+                        Text(
+                            text = if (expanded) {
+                                stringResource(R.string.overview_show_less_bills)
+                            } else {
+                                stringResource(R.string.overview_show_more_bills, model.hiddenCount)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Emerald400
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OverviewCurrentMonthCard(
+    selectedMonth: java.time.YearMonth,
+    cashFlow: HomeMonthlyCashFlowDisplay,
+    netBalance: Double?,
+    isNetBalanceLoading: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val monthTitle = OverviewMonth.monthDisplayName(selectedMonth)
+    val previousMonthName = OverviewMonth.monthDisplayName(selectedMonth.minusMonths(1))
+    val displayIncome = cashFlow.income
+    val displayExpenses = cashFlow.expenses
+    val displayNet = cashFlow.net
+    val netBalanceNegative = netBalance != null && netBalance < -0.004
+    val netBalanceDisplay = when {
+        isNetBalanceLoading || netBalance == null -> "—"
+        else -> FormatUtils.formatCurrency(netBalance)
+    }
+    val netBalanceColor = when {
+        isNetBalanceLoading || netBalance == null -> Zinc400
+        netBalanceNegative -> Rose400
+        else -> Zinc100
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SectionHeader(title = monthTitle)
+        GlassPanel(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("overview_current_month_card")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.overview_label_in),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc500
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val incomeText = if (displayIncome != null) {
+                        "+${FormatUtils.formatCurrency(kotlin.math.abs(displayIncome), showCents = false)}"
+                    } else {
+                        "—"
+                    }
+                    AutoFitSingleLineMoneyText(
+                        text = incomeText,
+                        color = if (displayIncome != null) Emerald400 else Zinc400,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.testTag("dashboard_cashflow_income_value")
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.overview_label_out),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc500
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val expensesText = if (displayExpenses != null) {
+                        "-${FormatUtils.formatCurrency(kotlin.math.abs(displayExpenses), showCents = false)}"
+                    } else {
+                        "—"
+                    }
+                    AutoFitSingleLineMoneyText(
+                        text = expensesText,
+                        color = if (displayExpenses != null) Rose400 else Zinc400,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.testTag("dashboard_cashflow_expenses_value")
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = stringResource(R.string.overview_label_net),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Zinc500
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val netText = if (displayNet != null) {
+                        FormatUtils.formatSignedCurrency(displayNet, showCents = false)
+                    } else {
+                        "—"
+                    }
+                    AutoFitSingleLineMoneyText(
+                        text = netText,
+                        color = when {
+                            displayNet == null -> Zinc400
+                            displayNet < -0.004 -> Rose400
+                            else -> Zinc100
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.testTag("dashboard_cashflow_net_value")
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = GlassBorder)
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_net_balance_card"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.overview_net_balance_with_month, previousMonthName),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Zinc400,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_net_balance_caption")
+                )
+                AutoFitSingleLineMoneyText(
+                    text = netBalanceDisplay,
+                    color = netBalanceColor,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    minFontSizeSp = 13f,
+                    modifier = Modifier.testTag("dashboard_net_balance_value")
                 )
             }
         }
     }
+}
+
+@Composable
+private fun AutoFitSingleLineMoneyText(
+    text: String,
+    color: Color,
+    style: TextStyle,
+    minFontSizeSp: Float = 11f,
+    modifier: Modifier = Modifier
+) {
+    var fittedFontSize by remember(style.fontSize, text.length) { mutableStateOf(style.fontSize) }
+    Text(
+        text = text,
+        color = color,
+        style = style.copy(
+            fontFamily = MonoFontFamily,
+            fontSize = fittedFontSize
+        ),
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && fittedFontSize.value > minFontSizeSp) {
+                fittedFontSize = (fittedFontSize.value * 0.9f).coerceAtLeast(minFontSizeSp).sp
+            }
+        },
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1453,11 +1520,9 @@ private fun SubscriptionSuggestionCard(
 internal fun OverviewMonthBar(
     selectedMonth: java.time.YearMonth,
     isCurrentMonth: Boolean,
-    hasExpectedPay: Boolean,
     onPrevMonth: () -> Unit,
     onNextMonth: () -> Unit,
     onResetToCurrentMonth: () -> Unit,
-    onEditExpectedPay: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1465,72 +1530,53 @@ internal fun OverviewMonthBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically
+        IconButton(
+            onClick = onPrevMonth,
+            modifier = Modifier.testTag("prev_month_button")
         ) {
-            IconButton(
-                onClick = onPrevMonth,
-                modifier = Modifier.testTag("prev_month_button")
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                    contentDescription = "Previous month",
-                    tint = Zinc400
-                )
-            }
-            FlowRow(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(enabled = !isCurrentMonth) { onResetToCurrentMonth() }
-                    .testTag("overview_today_button")
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-                itemVerticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimatedMonthLabel(
-                    yearMonth = selectedMonth,
-                    labelProvider = { FormatUtils.formatYearMonthFull(it) },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Zinc100
-                )
-                if (!isCurrentMonth) {
-                    Text(
-                        text = stringResource(R.string.overview_today_action),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Emerald400,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-            IconButton(
-                onClick = onNextMonth,
-                modifier = Modifier.testTag("next_month_button")
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = "Next month",
-                    tint = Zinc400
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                contentDescription = "Previous month",
+                tint = Zinc400
+            )
+        }
+        FlowRow(
+            modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(enabled = !isCurrentMonth) { onResetToCurrentMonth() }
+                .testTag("overview_today_button")
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
+            AnimatedMonthLabel(
+                yearMonth = selectedMonth,
+                labelProvider = { FormatUtils.formatYearMonthFull(it) },
+                style = MaterialTheme.typography.titleMedium,
+                color = Zinc100
+            )
+            if (!isCurrentMonth) {
+                Text(
+                    text = stringResource(R.string.overview_today_action),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Emerald400,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
-
-        TextButton(
-            onClick = onEditExpectedPay,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            modifier = Modifier.testTag("edit_expected_pay_button")
+        IconButton(
+            onClick = onNextMonth,
+            modifier = Modifier.testTag("next_month_button")
         ) {
-            Text(
-                text = if (hasExpectedPay) "Edit pay" else "Set pay",
-                style = MaterialTheme.typography.labelLarge,
-                color = Zinc400,
-                maxLines = 1,
-                softWrap = false
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = "Next month",
+                tint = Zinc400
             )
         }
     }
@@ -1542,9 +1588,8 @@ internal fun OverviewHeroAndNetBalance(
     selectedMonth: java.time.YearMonth,
     currentTorontoMonth: java.time.YearMonth,
     forecast: com.example.domain.CashForecast,
-    expectedPayAmount: Double?,
-    currentMonthNetBalance: Double?,
-    isCurrentMonthNetBalanceLoading: Boolean,
+    checkingBalance: Double = 0.0,
+    today: java.time.LocalDate = FormatUtils.torontoToday(),
     otherMonthMetrics: OverviewMonthMetrics?,
     modifier: Modifier = Modifier
 ) {
@@ -1586,31 +1631,30 @@ internal fun OverviewHeroAndNetBalance(
 
             Spacer(Modifier.height(4.dp))
 
-            AnimatedCurrencyText(
+            AutoFitAnimatedCurrencyText(
                 amount = forecast.safeToSpend,
                 color = if (forecast.isLow) Rose400 else Zinc100,
-                style = MaterialTheme.typography.displaySmall
+                style = MaterialTheme.typography.displaySmall,
+                modifier = Modifier.testTag("safe_to_spend_value")
             )
 
             Spacer(Modifier.height(6.dp))
 
-            val payCaption = buildString {
-                append("Low ${FormatUtils.formatCurrency(forecast.lowestBalance, showCents = false)} on ${FormatUtils.formatShortDate(forecast.lowestDate)}")
-                val displayPayAmt = forecast.planningAmount ?: expectedPayAmount
-                if (forecast.nextPayday != null) {
-                    if (displayPayAmt != null && displayPayAmt > 0.0) {
-                        append("  ·  Pay ${FormatUtils.formatCurrency(displayPayAmt, showCents = false)}")
-                    } else {
-                        append("  ·  Payday ${FormatUtils.formatShortDate(forecast.nextPayday)}")
-                    }
-                }
+            val breakdownLine = remember(forecast, checkingBalance, today) {
+                OverviewSummary.safeToSpendLine(
+                    forecast = forecast,
+                    checkingBalance = checkingBalance,
+                    today = today
+                )
             }
             Text(
-                text = payCaption,
+                text = breakdownLine,
                 style = MaterialTheme.typography.bodySmall,
                 color = Zinc500,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("safe_to_spend_breakdown")
             )
 
             if (forecast.isLocalFallbackWhileSignedIn) {
@@ -1622,14 +1666,6 @@ internal fun OverviewHeroAndNetBalance(
                     modifier = Modifier.testTag("forecast_local_fallback_note")
                 )
             }
-
-            Spacer(Modifier.height(14.dp))
-
-            DashboardNetBalanceSummary(
-                netBalance = currentMonthNetBalance,
-                isLoading = isCurrentMonthNetBalanceLoading,
-                caption = stringResource(R.string.caption_net_balance_formula)
-            )
         } else {
             val metrics = otherMonthMetrics ?: OverviewMonthMetrics(
                 income = 0.0,

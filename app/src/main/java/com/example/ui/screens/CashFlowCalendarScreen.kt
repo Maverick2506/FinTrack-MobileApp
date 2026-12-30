@@ -80,14 +80,13 @@ fun CashFlowCalendarScreen(
     var selectedDate by remember { mutableStateOf(today) }
     var showExpectedPayDialog by remember { mutableStateOf(false) }
 
-    val calendarData = remember(uiState.snapshot, viewedMonth, today) {
-        CashFlowCalendarEngine.buildMonthCalendar(uiState.snapshot, viewedMonth, today)
-    }
-    val paychequePlan = remember(uiState.snapshot, today) {
-        CashFlowCalendarEngine.buildPaychequePlan(uiState.snapshot, today)
-    }
-
     val forecast = uiState.forecast
+    val calendarData = remember(uiState.snapshot, viewedMonth, today, forecast) {
+        CashFlowCalendarEngine.buildMonthCalendar(uiState.snapshot, viewedMonth, today, forecast)
+    }
+    val paychequePlan = remember(uiState.snapshot, today, forecast) {
+        CashFlowCalendarEngine.buildPaychequePlan(uiState.snapshot, today, forecast)
+    }
     val forecastDaysByDate = remember(forecast.days) {
         forecast.days.associateBy { it.date }
     }

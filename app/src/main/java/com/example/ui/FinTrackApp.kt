@@ -118,7 +118,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.model.Recurrence
 import com.example.data.model.Transaction
+import com.example.domain.BillReminderEngine
 import com.example.domain.FormatUtils
+import com.example.domain.SettingsStatus
 import com.example.security.BiometricAuthManager
 import com.example.security.BiometricAvailability
 import com.example.ui.components.MoreMenuSheetContent
@@ -952,7 +954,7 @@ fun FinTrackApp(
                 MoreTileEntry(NetWorthRoute, "Net Worth", Icons.AutoMirrored.Outlined.TrendingUp, Sky400, uiState.snapshot.settings.investmentAccounts.size, "net_worth_&_investments"),
                 MoreTileEntry(SavingsRoute, "Savings", Icons.Outlined.Savings, Emerald400, 0, "savings_goals"),
                 MoreTileEntry(CreditCardsRoute, "Cards", Icons.Outlined.CreditCard, Violet400, 0, "credit_cards"),
-                MoreTileEntry(SubscriptionsRoute, "Subscriptions", Icons.Outlined.Repeat, Amber400, uiState.paymentReminders.size, "subscriptions"),
+                MoreTileEntry(SubscriptionsRoute, "Subscriptions", Icons.Outlined.Repeat, Amber400, BillReminderEngine.repeatingBillsDueCount(uiState.paymentReminders), "subscriptions"),
                 MoreTileEntry(AdvisorRoute, "Ask AI", Icons.Outlined.AutoAwesome, Emerald400, 0, "ask_fintrack_ai")
             )
             val utilityTiles = buildList {
@@ -970,8 +972,6 @@ fun FinTrackApp(
                     )
                 }
                 add(MoreTileEntry(MonthReportRoute, "Month report", Icons.Outlined.Assessment, Emerald400, 0, "month_report"))
-                add(MoreTileEntry(ReceiptScannerRoute, "Scan Receipt", Icons.Outlined.DocumentScanner, Sky400, 0, "scan_receipt"))
-                add(MoreTileEntry(QuickAddRoute, "Quick Add", Icons.Outlined.Bolt, Amber400, 0, "quick_add"))
                 add(MoreTileEntry(RulesRoute, "Rules", Icons.Outlined.AutoFixHigh, Violet400, 0, "rules"))
                 add(MoreTileEntry(TrashRoute, "Trash", Icons.Outlined.DeleteOutline, if (uiState.trashedTransactions.isNotEmpty()) Rose400 else Zinc400, uiState.trashedTransactions.size, "trash"))
             }
@@ -997,7 +997,14 @@ fun FinTrackApp(
                     aiUsage = uiState.aiUsage,
                     payTitle = uiState.payTitle,
                     payIncomeNames = uiState.payIncomeNames,
+                    expectedPayAmount = uiState.snapshot.settings.expectedPayAmount,
+                    expectedPayCadence = uiState.snapshot.settings.expectedPayCadence,
+                    expectedPayNextDate = uiState.snapshot.settings.expectedPayNextDate,
+                    usesRealPaycheques = SettingsStatus.usesRealPaycheques(uiState.forecast),
                     onUpdateForecastBuffer = { buffer -> viewModel.updateForecastBuffer(buffer) },
+                    onUpdateExpectedPay = { amount, cadence, nextDate ->
+                        viewModel.updateExpectedPay(amount, cadence, nextDate)
+                    },
                     onToggleForecastEstimateIncome = { enabled -> viewModel.setForecastEstimateIncome(enabled) },
                     onToggleDebtInterest = { enabled -> viewModel.toggleDebtInterest(enabled) },
                     onSelectPayTitle = { title -> viewModel.setPayTitle(title) },

@@ -119,17 +119,19 @@ fun PaychequeCycleHeroCard(
                     color = Sky400
                 )
             }
-            TextButton(
-                onClick = onEditPaySchedule,
-                modifier = Modifier.testTag("paycheque_edit_schedule_button")
-            ) {
-                Icon(Icons.Outlined.Edit, contentDescription = null, tint = Emerald400, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (plan.isPayConfigured) "Edit Pay" else "Set Pay",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Emerald400
-                )
+            if (!plan.usingRealPaycheques) {
+                TextButton(
+                    onClick = onEditPaySchedule,
+                    modifier = Modifier.testTag("paycheque_edit_schedule_button")
+                ) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, tint = Emerald400, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (plan.isPayConfigured) "Edit Pay" else "Set Pay",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Emerald400
+                    )
+                }
             }
         }
 
